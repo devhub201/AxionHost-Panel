@@ -119,3 +119,21 @@ Limits: port forwarding needs `iptables` on the node; abuse detection is CPU-onl
 git clone https://github.com/devhub201/AxionHost-Panel /opt/axionhost-panel && cd /opt/axionhost-panel && bash install-all.sh [CLOUDFLARE_TUNNEL_TOKEN]
 ```
 Installs QEMU, sets `backend = qemu` and starts web + worker + bot (with or without systemd). Uses hardware KVM when `/dev/kvm` exists, otherwise software emulation (TCG, ~6-15x slower - OK for free/test VPS). Each VPS is a real VM (own kernel) with SSH forwarded from the node's port range. Snapshots are not supported on the qemu engine yet.
+
+## LXC engine (plain LXC, no LXD)
+
+For a VPS that is itself a container (where LXD or Docker cannot be installed) or any machine where you prefer plain LXC:
+
+```
+sudo ./install-panel.sh engine lxc
+sudo ./install-panel.sh doctor
+```
+
+It installs `lxc`, `socat` and the `axlxc` adapter (`/usr/local/bin/axlxc`), creates the `lxcbr0` bridge and sets `backend = lxc`. The panel then runs the same jobs as with LXD; `axlxc` translates them to `lxc-create / lxc-start / lxc-attach / lxc-snapshot`.
+
+- RAM and CPU limits are enforced with cgroups (if the host cannot delegate cgroups, the VPS still starts, without limits, and a warning is logged).
+- Disk size is **not** enforced on a plain directory store.
+- The SSH port and extra ports are `socat` proxies, re-checked every minute by `axlxc-proxies.timer`.
+- No VM plans (they are hidden). Images are the same names as with LXD (`ubuntu/22.04`, `debian/12`, `alpine/3.20`, ...), pulled with LXC's `download` template.
+- Needs the host to allow containers inside it (nesting). Check first: `sudo apt install -y lxc && sudo lxc-create -n t1 -t download -- -d ubuntu -r jammy -a amd64 && sudo lxc-start -n t1 && sudo lxc-ls -f`
+- Tests: `python3 tests/test_lxc.py`

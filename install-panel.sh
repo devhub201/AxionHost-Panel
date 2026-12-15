@@ -3,7 +3,7 @@
 # ║  AxionHost Panel — installer            Made by Peter Parker         ║
 # ║  Works on IPv4, dual-stack AND IPv6-only servers (Cloudflare Tunnel) ║
 # ╚══════════════════════════════════════════════════════════════════════╝
-# Usage:  sudo ./install-panel.sh [install|update|status|logs|restart|doctor|cloudflare|engine docker|lxd|show|uninstall]
+# Usage:  sudo ./install-panel.sh [install|update|status|logs|restart|doctor|cloudflare|engine docker|lxd|lxc|show|uninstall]
 set -u
 export LC_ALL=C.UTF-8 2>/dev/null || true
 BRAND="AxionHost"; SVC="axionhost"; ACC=255
@@ -131,6 +131,40 @@ install_engine() {   # $1 = docker | lxd
     command -v qemu-system-x86_64 >/dev/null || return 1
     if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then ok "Hardware KVM available - fast VMs"; else warn "No /dev/kvm - VMs run in software emulation (TCG), roughly 6-15x slower. Fine for free/test VPS."; fi
     ok "QEMU ready ($(qemu-system-x86_64 --version | head -1))";;
+  lxc)
+    step "Installing LXC" apt-get install -y -qq lxc socat uidmap dnsmasq-base iptables bridge-utils || return 1
+    command -v lxc-create >/dev/null 2>&1 || { bad "lxc-create not found after install"; return 1; }
+    install -m 755 "$DIR/axlxc.py" /usr/local/bin/axlxc || return 1
+    mkdir -p /var/lib/axlxc/pids
+    # Debian ships LXC with no network (lxc.net.0.type = empty): give new containers a veth on the lxcbr0 bridge
+    if [ -f /etc/lxc/default.conf ]; then
+      cp -n /etc/lxc/default.conf /etc/lxc/default.conf.axp.bak 2>/dev/null || true
+      if grep -q '^lxc.net.0.type' /etc/lxc/default.conf; then sed -i 's/^lxc.net.0.type.*/lxc.net.0.type = veth/' /etc/lxc/default.conf; else echo 'lxc.net.0.type = veth' >> /etc/lxc/default.conf; fi
+      grep -q '^lxc.net.0.link' /etc/lxc/default.conf || echo 'lxc.net.0.link = lxcbr0' >> /etc/lxc/default.conf
+      grep -q '^lxc.net.0.flags' /etc/lxc/default.conf || echo 'lxc.net.0.flags = up' >> /etc/lxc/default.conf
+    fi
+    [ -f /etc/default/lxc-net ] && sed -i 's/^USE_LXC_BRIDGE=.*/USE_LXC_BRIDGE="true"/' /etc/default/lxc-net
+    if systemctl cat lxc-net >/dev/null 2>&1; then systemctl enable lxc-net >/dev/null 2>&1; systemctl restart lxc-net || warn "lxc-net did not start - containers will have no network (journalctl -u lxc-net -n 20)"; else warn "lxc-net service not found - create the lxcbr0 bridge yourself"; fi
+    cat > /etc/systemd/system/axlxc-proxies.service <<'UNIT'
+[Unit]
+Description=AxionHost LXC port proxies
+After=network-online.target lxc.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/axlxc proxies-sync
+UNIT
+    cat > /etc/systemd/system/axlxc-proxies.timer <<'UNIT'
+[Unit]
+Description=Keep AxionHost LXC port proxies running
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=60
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload; systemctl enable --now axlxc-proxies.timer >/dev/null 2>&1 || warn "proxy timer not started"
+    /usr/local/bin/axlxc info >/dev/null 2>&1 || { bad "LXC engine check failed: $(/usr/local/bin/axlxc info 2>&1 | tail -1)"; return 1; }
+    ok "LXC ready (RAM and CPU limits via cgroups; disk size is not enforced)";;
   lxd)
     command -v lxc >/dev/null 2>&1 || { step "Installing LXD" snap install lxd || return 1; }
     lxc storage list --format csv 2>/dev/null | grep -q . || step "Initialising LXD" lxd init --auto --storage-backend=dir || return 1
@@ -140,7 +174,10 @@ install_engine() {   # $1 = docker | lxd
 set_backend() {  # $1 = docker | lxd  → writes config
   "$VENV/bin/python" - "$1" <<PY
 import json,sys
-p="$CFG"; c=json.load(open(p)); c["backend"]=sys.argv[1]; json.dump(c,open(p,"w"),indent=2)
+p="$CFG"; c=json.load(open(p)); c["backend"]=sys.argv[1]
+if sys.argv[1]=="lxc": c["lxc_bin"]="/usr/local/bin/axlxc"
+else: c.pop("lxc_bin",None)
+json.dump(c,open(p,"w"),indent=2)
 PY
   chmod 600 "$CFG"
 }
@@ -231,8 +268,8 @@ cmd_install() {
     printf '\n  %sThis node%s\n' "$B" "$N"
     if [ "$HAS6" = 1 ]; then LISTEN="[::]"; info "IPv6 present → VPS SSH ports listen on IPv6 + IPv4 (dual-stack)"; else LISTEN="0.0.0.0"; fi
     NODEHOST=$(ask "Address users SSH to (IP or hostname)" "${IP4:-$IP6}")
-    printf '\n  %sVPS engine%s\n    1) %sDocker%s  ← recommended: works on any VPS / server, no LXD setup\n    2) LXD     full system containers or VMs, needs LXD ready\n\n' "$B" "$N" "$A" "$N"
-    case "$(ask "Choose" 1)" in 2) ENGINE=lxd;; *) ENGINE=docker;; esac
+    printf '\n  %sVPS engine%s\n    1) %sDocker%s  ← recommended: works on any VPS / server, no LXD setup\n    2) LXD     full system containers or VMs, needs LXD ready\n    3) LXC     plain LXC containers, works on a VPS that is itself a container (no LXD)\n\n' "$B" "$N" "$A" "$N"
+    case "$(ask "Choose" 1)" in 2) ENGINE=lxd;; 3) ENGINE=lxc;; *) ENGINE=docker;; esac
     SSHA=$(ask "VPS SSH port range — start" 20000); SSHB=$(ask "VPS SSH port range — end" 29999)
     case "$SSHA$SSHB" in *[!0-9]*) bad "Ports must be numbers"; exit 1;; esac
     write_config; set_backend "$ENGINE"; ok "config.panel.json written (chmod 600)"; install_engine "$ENGINE" || warn "Engine not ready — fix it, then run:  ./install-panel.sh engine $ENGINE"; step "Preparing database" "$VENV/bin/python" -c "import core;c=core.load_config('$CFG');core.init_db(core.connect(c['db_path']))"
@@ -250,15 +287,17 @@ cmd_install() {
 cmd_update() { need_root; mkdir -p "$(dirname "$LOG")"; banner
   [ -d .git ] && step "Pulling latest code" git pull --ff-only || warn "Not a git checkout — upload new files manually"
   step "Updating packages" "$VENV/bin/pip" install -q -r requirements-panel.txt
+  [ "$(cfgget backend)" = lxc ] && step "Updating LXC engine adapter" install -m 755 "$DIR/axlxc.py" /usr/local/bin/axlxc
   step "Restarting services" systemctl restart $SERVICES; }
-cmd_engine() { need_root; mkdir -p "$(dirname "$LOG")"; local e="${1:-}"; case "$e" in docker|lxd|qemu) ;; *) echo "Usage: $0 engine docker|lxd|qemu"; exit 1;; esac
+cmd_engine() { need_root; mkdir -p "$(dirname "$LOG")"; local e="${1:-}"; case "$e" in docker|lxd|lxc|qemu) ;; *) echo "Usage: $0 engine docker|lxd|lxc|qemu"; exit 1;; esac
   banner; install_engine "$e" || exit 1; set_backend "$e"; step "Restarting worker" bash -c "systemctl restart ${SVC}-worker 2>/dev/null || pkill -f 'python.* worker.py' || true"
   ok "VPS engine is now: $e   (existing VPS created with the other engine are not moved)"; }
 cmd_status() { for s in $SERVICES cloudflared caddy; do systemctl list-unit-files 2>/dev/null | grep -q "^$s.service" || continue; if systemctl is-active --quiet "$s"; then ok "$s"; else bad "$s (inactive)"; fi; done; }
 cmd_doctor() { banner; head_ "Doctor"; detect_net; [ -f "$CFG" ] && ok "config.panel.json present" || bad "config.panel.json missing"
   [ "$HAS4" = 1 ] && ok "IPv4: ${IP4}" || info "IPv4: none"; [ "$HAS6" = 1 ] && ok "IPv6: ${IP6}" || info "IPv6: none"
   local eng; eng=$(cfgget backend); eng=${eng:-lxd}; ok "VPS engine: $eng"
-  if [ "$eng" = docker ]; then command -v docker >/dev/null && { docker info >/dev/null 2>&1 && ok "Docker reachable" || bad "Docker installed but not responding"; } || bad "docker not found — run: ./install-panel.sh engine docker"
+  if [ "$eng" = lxc ]; then [ -x /usr/local/bin/axlxc ] && { /usr/local/bin/axlxc info >/dev/null 2>&1 && ok "LXC engine reachable" || bad "LXC engine not working: $(/usr/local/bin/axlxc info 2>&1 | tail -1)"; } || bad "axlxc missing - run: ./install-panel.sh engine lxc"; ip link show lxcbr0 >/dev/null 2>&1 && ok "bridge lxcbr0 is up" || bad "bridge lxcbr0 missing - systemctl restart lxc-net"; command -v socat >/dev/null && ok "socat (port proxies)" || bad "socat missing - apt install socat"
+  elif [ "$eng" = docker ]; then command -v docker >/dev/null && { docker info >/dev/null 2>&1 && ok "Docker reachable" || bad "Docker installed but not responding"; } || bad "docker not found — run: ./install-panel.sh engine docker"
   else command -v lxc >/dev/null && { lxc info >/dev/null 2>&1 && ok "LXD reachable" || bad "LXD installed but not responding"; lxc storage list --format csv 2>/dev/null | head -3 | sed 's/^/      pool: /'; lxc storage list --format csv 2>/dev/null | grep -q . || bad "No LXD storage pool — run: lxd init --auto --storage-backend=dir (or switch: ./install-panel.sh engine docker)"; } || bad "lxc not found"; fi
   cmd_status; local p; p=$(cfgget port); p=${p:-8080}
   curl -fsS --max-time 5 "http://127.0.0.1:$p/healthz" >/dev/null 2>&1 && ok "Web answers on 127.0.0.1:$p" || bad "Web not answering on 127.0.0.1:$p  (journalctl -u ${SVC}-web -n 30)"

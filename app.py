@@ -391,7 +391,7 @@ def create_app(cfg=None, http=None):
         plans = []
         for p in db.execute("SELECT * FROM plans WHERE enabled=1 ORDER BY sort,bolts"):
             d = dict(p)
-            if d["type"] == "vm" and str(cfg.get("backend", "lxd")).lower() == "docker": continue
+            if d["type"] == "vm" and str(cfg.get("backend", "lxd")).lower() in ("docker", "lxc"): continue
             if d["stock"] >= 0:
                 used = db.execute("SELECT COUNT(*) FROM servers WHERE plan_key=? AND deleted=0", (p["key"],)).fetchone()[0]
                 d["left"] = max(0, d["stock"] - used)
@@ -489,7 +489,7 @@ def create_app(cfg=None, http=None):
         else:
             rem = (n["lxc_remote"] if n else "") or ""
             if not core.REMOTE_RE.match(rem): raise ops.OpError("Bad node remote")
-            inner = ["lxc", "exec", (rem + ":" if rem else "") + r["container"], "--env", "TERM=xterm-256color", "--", "sh", "-c", term.SHELL_CMD]
+            inner = [cfg.get("lxc_bin") or "lxc", "exec", (rem + ":" if rem else "") + r["container"], "--env", "TERM=xterm-256color", "--", "sh", "-c", term.SHELL_CMD]
         if n and n["transport"] == "ssh":
             if n["health"] == "offline": raise ops.OpError("This node is offline right now", 503)
             sn = ssh_node(n); return sn.argv(inner, tty=True), sn.env()
@@ -861,10 +861,10 @@ def create_app(cfg=None, http=None):
         if not n: return err("Node not found", 404)
         docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         try:
-            if n["transport"] == "ssh": rc, out = ssh_node(n).run(["sh", "-s"], nodemod.HEALTH_SCRIPT, 50)
+            if n["transport"] == "ssh": rc, out = ssh_node(n).run(["sh", "-s"], nodemod.health_script(cfg.get("lxc_bin")), 50)
             else:
                 import subprocess
-                p = subprocess.run(["sh", "-s"], input=nodemod.HEALTH_SCRIPT, capture_output=True, text=True, timeout=30); rc, out = p.returncode, (p.stdout + p.stderr).strip()
+                p = subprocess.run(["sh", "-s"], input=nodemod.health_script(cfg.get("lxc_bin")), capture_output=True, text=True, timeout=30); rc, out = p.returncode, (p.stdout + p.stderr).strip()
         except ops.OpError as e: return err(e.msg, e.code)
         except Exception as e: return err("Test failed: %s" % e)
         if rc != 0:

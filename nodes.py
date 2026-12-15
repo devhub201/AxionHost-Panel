@@ -124,6 +124,13 @@ if command -v lxc >/dev/null 2>&1 && lxc info >/dev/null 2>&1; then echo "LXD ok
 """
 
 
+def health_script(lxc_bin=None):
+    """The health script for this engine. The LXC engine checks its own adapter instead of LXD's `lxc`."""
+    if lxc_bin and re.match(r"^/[A-Za-z0-9_./-]{1,100}$", lxc_bin):
+        return HEALTH_SCRIPT.replace('command -v lxc >/dev/null 2>&1 && lxc info', 'test -x %s && %s info' % (lxc_bin, lxc_bin))
+    return HEALTH_SCRIPT
+
+
 def parse_health(out):
     d = {}
     for l in out.splitlines():

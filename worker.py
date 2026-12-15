@@ -287,7 +287,7 @@ class Worker(qemu_vm.QemuMixin):
         return (rem + ":" if rem else "") + s["container"]
 
     def lxc(self, *args, input=None, timeout=300, check=True):
-        rc, out = self._exec(["lxc", *[str(a) for a in args]], input, timeout)
+        rc, out = self._exec([self.cfg.get("lxc_bin") or "lxc", *[str(a) for a in args]], input, timeout)
         if check and rc != 0: raise JobError("lxc %s failed: %s" % (args[0], out[-300:]))
         return rc, out
 
@@ -567,7 +567,7 @@ class Worker(qemu_vm.QemuMixin):
     def sync_nodes(self):
         for n in self.db.execute("SELECT * FROM nodes WHERE enabled=1").fetchall():
             self.on(n["id"])
-            try: rc, out = self._exec(["sh", "-s"], input=nodes.HEALTH_SCRIPT, timeout=45)
+            try: rc, out = self._exec(["sh", "-s"], input=nodes.health_script(self.cfg.get("lxc_bin")), timeout=45)
             except JobError as e: rc, out = 255, str(e)
             if rc != 0:
                 self.db.execute("UPDATE nodes SET health='offline',health_note=? WHERE id=?", ((out or "unreachable")[-200:], n["id"])); self.record_up(n["id"], False); self.node_alert(n, {"offline": (out or "unreachable")[-120:]}); continue

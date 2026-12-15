@@ -118,7 +118,7 @@ def deploy(db, cfg, user, plan_key, node_id, image_key, name, ip=""):
         node = db.execute("SELECT * FROM nodes WHERE id=? AND enabled=1", (node_id,)).fetchone()
         img = db.execute("SELECT * FROM images WHERE key=? AND enabled=1", (image_key,)).fetchone()
         if not (plan and node and img): raise OpError("Pick a valid plan, location and OS")
-        if plan["type"] == "vm" and str(cfg.get("backend", "lxd")).lower() == "docker": raise OpError("This plan is not available on this node")
+        if plan["type"] == "vm" and str(cfg.get("backend", "lxd")).lower() in ("docker", "lxc"): raise OpError("This plan is not available on this node")
         if node["health"] == "offline": raise OpError("That location is offline right now. Pick another or try again shortly.")
         lim = geti(s, "max_servers_per_user")
         if db.execute("SELECT COUNT(*) FROM servers WHERE user_id=? AND deleted=0", (u["id"],)).fetchone()[0] >= lim: raise OpError("Server limit reached (%d)" % lim)
