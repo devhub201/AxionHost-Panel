@@ -132,7 +132,8 @@ install_engine() {   # $1 = docker | lxd
     if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then ok "Hardware KVM available - fast VMs"; else warn "No /dev/kvm - VMs run in software emulation (TCG), roughly 6-15x slower. Fine for free/test VPS."; fi
     ok "QEMU ready ($(qemu-system-x86_64 --version | head -1))";;
   lxc)
-    step "Installing LXC" apt-get install -y -qq lxc socat uidmap dnsmasq-base iptables bridge-utils || return 1
+    if command -v lxc-create >/dev/null 2>&1 && command -v socat >/dev/null 2>&1; then ok "LXC packages already installed"
+    else step "Installing LXC" env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout 600 apt-get install -y -qq -o Dpkg::Options::=--force-confold lxc socat uidmap dnsmasq-base iptables bridge-utils </dev/null || return 1; fi
     command -v lxc-create >/dev/null 2>&1 || { bad "lxc-create not found after install"; return 1; }
     install -m 755 "$DIR/axlxc.py" /usr/local/bin/axlxc || return 1
     mkdir -p /var/lib/axlxc/pids
@@ -144,7 +145,7 @@ install_engine() {   # $1 = docker | lxd
       grep -q '^lxc.net.0.flags' /etc/lxc/default.conf || echo 'lxc.net.0.flags = up' >> /etc/lxc/default.conf
     fi
     [ -f /etc/default/lxc-net ] && sed -i 's/^USE_LXC_BRIDGE=.*/USE_LXC_BRIDGE="true"/' /etc/default/lxc-net
-    if systemctl cat lxc-net >/dev/null 2>&1; then systemctl enable lxc-net >/dev/null 2>&1; systemctl restart lxc-net || warn "lxc-net did not start - containers will have no network (journalctl -u lxc-net -n 20)"; else warn "lxc-net service not found - create the lxcbr0 bridge yourself"; fi
+    if systemctl cat lxc-net >/dev/null 2>&1; then systemctl enable lxc-net >/dev/null 2>&1; if ip link show lxcbr0 >/dev/null 2>&1 && systemctl is-active --quiet lxc-net; then ok "lxcbr0 bridge already up"; else timeout 45 systemctl restart --no-block lxc-net </dev/null; sleep 5; ip link show lxcbr0 >/dev/null 2>&1 || warn "lxcbr0 bridge not up yet - containers may have no network (journalctl -u lxc-net -n 20)"; fi; else warn "lxc-net did not start - containers will have no network (journalctl -u lxc-net -n 20)"; else warn "lxc-net service not found - create the lxcbr0 bridge yourself"; fi
     cat > /etc/systemd/system/axlxc-proxies.service <<'UNIT'
 [Unit]
 Description=AxionHost LXC port proxies
@@ -162,7 +163,7 @@ OnUnitActiveSec=60
 [Install]
 WantedBy=timers.target
 UNIT
-    systemctl daemon-reload; systemctl enable --now axlxc-proxies.timer >/dev/null 2>&1 || warn "proxy timer not started"
+    systemctl daemon-reload; timeout 30 systemctl enable axlxc-proxies.timer </dev/null >/dev/null 2>&1; timeout 30 systemctl start --no-block axlxc-proxies.timer </dev/null >/dev/null 2>&1 || warn "proxy timer not started"
     /usr/local/bin/axlxc info >/dev/null 2>&1 || { bad "LXC engine check failed: $(/usr/local/bin/axlxc info 2>&1 | tail -1)"; return 1; }
     ok "LXC ready (RAM and CPU limits via cgroups; disk size is not enforced)";;
   lxd)
