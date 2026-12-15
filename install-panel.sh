@@ -291,7 +291,7 @@ cmd_update() { need_root; mkdir -p "$(dirname "$LOG")"; banner
   [ "$(cfgget backend)" = lxc ] && step "Updating LXC engine adapter" install -m 755 "$DIR/axlxc.py" /usr/local/bin/axlxc
   step "Restarting services" systemctl restart $SERVICES; }
 cmd_engine() { need_root; mkdir -p "$(dirname "$LOG")"; local e="${1:-}"; case "$e" in docker|lxd|lxc|qemu) ;; *) echo "Usage: $0 engine docker|lxd|lxc|qemu"; exit 1;; esac
-  banner; install_engine "$e" || exit 1; set_backend "$e"; step "Restarting worker" bash -c "systemctl restart ${SVC}-worker 2>/dev/null || pkill -f 'python.* worker.py' || true"
+  banner; install_engine "$e" || exit 1; set_backend "$e"; step "Restarting panel services" bash -c "systemctl restart $SERVICES 2>/dev/null || systemctl restart ${SVC}-web ${SVC}-worker 2>/dev/null || pkill -f 'python.* worker.py' || true"
   ok "VPS engine is now: $e   (existing VPS created with the other engine are not moved)"; }
 cmd_status() { for s in $SERVICES cloudflared caddy; do systemctl list-unit-files 2>/dev/null | grep -q "^$s.service" || continue; if systemctl is-active --quiet "$s"; then ok "$s"; else bad "$s (inactive)"; fi; done; }
 cmd_doctor() { banner; head_ "Doctor"; detect_net; [ -f "$CFG" ] && ok "config.panel.json present" || bad "config.panel.json missing"
