@@ -145,7 +145,7 @@ install_engine() {   # $1 = docker | lxd
       grep -q '^lxc.net.0.flags' /etc/lxc/default.conf || echo 'lxc.net.0.flags = up' >> /etc/lxc/default.conf
     fi
     [ -f /etc/default/lxc-net ] && sed -i 's/^USE_LXC_BRIDGE=.*/USE_LXC_BRIDGE="true"/' /etc/default/lxc-net
-    if systemctl cat lxc-net >/dev/null 2>&1; then systemctl enable lxc-net >/dev/null 2>&1; if ip link show lxcbr0 >/dev/null 2>&1 && systemctl is-active --quiet lxc-net; then ok "lxcbr0 bridge already up"; else timeout 45 systemctl restart --no-block lxc-net </dev/null; sleep 5; ip link show lxcbr0 >/dev/null 2>&1 || warn "lxcbr0 bridge not up yet - containers may have no network (journalctl -u lxc-net -n 20)"; fi; else warn "lxc-net did not start - containers will have no network (journalctl -u lxc-net -n 20)"; else warn "lxc-net service not found - create the lxcbr0 bridge yourself"; fi
+    if systemctl cat lxc-net >/dev/null 2>&1; then systemctl enable lxc-net >/dev/null 2>&1; if ip link show lxcbr0 >/dev/null 2>&1 && systemctl is-active --quiet lxc-net; then ok "lxcbr0 bridge already up"; else timeout 45 systemctl restart --no-block lxc-net </dev/null; sleep 5; ip link show lxcbr0 >/dev/null 2>&1 || warn "lxcbr0 bridge not up yet - containers may have no network (journalctl -u lxc-net -n 20)"; fi; else warn "lxc-net service not found - create the lxcbr0 bridge yourself"; fi
     cat > /etc/systemd/system/axlxc-proxies.service <<'UNIT'
 [Unit]
 Description=AxionHost LXC port proxies
