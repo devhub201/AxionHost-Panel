@@ -1,6 +1,14 @@
 {% extends "base.html" %}{% block title %}Dashboard · {{ site.site_name }}{% endblock %}{% block page %}dashboard{% endblock %}
 {% block content %}
-<div class="head"><div><h1 class="t">Active Services</h1><p class="sub">Welcome back, {{ user.username }}</p></div><a class="btn w" href="/deploy">+ Deploy server</a></div>
+{% if paid %}
+<div class="hm-hero"><div><h1 class="hm-h" id="hm-greet" data-name="{{ user.username }}">Welcome, <i>{{ user.username }}</i></h1><div class="hm-sub" id="hm-sub"><span class="live">Loading</span></div></div>
+  <div class="hm-big"><div class="hm-stat"><small>CPU now</small><b id="hm-cpu">–</b></div><div class="hm-stat"><small>Memory in use</small><b id="hm-ram">–</b></div></div></div>
+<div class="hm-pulse" id="hm-pulse"><div class="hm-note" id="hm-note">Collecting live usage…</div></div>
+<div class="hm-hd"><h2>Your VPS</h2><span id="hm-cnt"></span></div>
+<div id="hm-list"><div class="sk"></div></div>
+<div class="hm-two"><div><div class="hm-hd"><h2>Recent activity</h2></div><div class="hm-feed" id="hm-act"><div class="sk" style="height:44px"></div></div></div>
+  <div><div class="hm-hd"><h2>Expiry</h2></div><div id="hm-exp"></div><p class="hm-sub" style="margin-top:14px">Your VPS expiry is managed by AxionHost. Need more time or a bigger plan? <a href="/support" class="hm-a">Open a ticket</a>.</p></div></div>
+{% else %}<div class="head"><div><h1 class="t">Active Services</h1><p class="sub">Welcome back, {{ user.username }}</p></div><a class="btn w" href="/deploy">+ Deploy server</a></div>
 <div class="grid g4 keep" style="margin-bottom:20px">
   <div class="card stat"><div class="l">BOLTs</div><b id="s-bolts">{{ user.bolts }}</b><div class="s">Available balance</div></div>
   <div class="card stat"><div class="l">Servers</div><b id="s-srv">–</b><div class="s" id="s-run">&nbsp;</div></div>
@@ -13,5 +21,6 @@
   <div class="card"><h3>Recent activity</h3><div class="d">Your latest BOLTs movements.</div><div id="act"><div class="sk" style="height:44px"></div></div></div>
   <div class="card"><h3>Quick actions</h3><div class="d">Get more done in one tap.</div><div class="qa"><a class="btn" href="/deploy">Deploy a server</a><a class="btn" href="/earn">Earn BOLTs</a><a class="btn" href="/billing">Billing &amp; history</a><a class="btn" href="/settings">Account settings</a></div></div>
 </div>
+{% endif %}
 {% endblock %}
-{% block scripts %}<link rel="stylesheet" href="/static/dashboard.css"><script src="/static/dashboard.js"></script>{% endblock %}
+{% block scripts %}{% if paid %}<script src="/static/vps.js?v=1"></script>{% else %}<link rel="stylesheet" href="/static/dashboard.css"><script src="/static/dashboard.js"></script>{% endif %}{% endblock %}

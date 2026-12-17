@@ -12,8 +12,8 @@
   {% if user.has_password %}<label class="f" for="cp">Current password</label><input class="i" id="cp" type="password" autocomplete="current-password" required>{% endif %}
   <label class="f" for="np">New password</label><input class="i" id="np" type="password" autocomplete="new-password" required minlength="{{ site.min_password }}">
   <div class="msg" id="m3"></div><button class="btn w" type="submit">Save credentials</button></form></div>
- <div class="card"><h3>Redeem Promo Code</h3><div class="d">Enter a code to receive BOLTs. Discord must be linked.</div>
-  <form id="promo" class="row"><input class="i grow" id="code" placeholder="ENTER-CODE" maxlength="40" autocapitalize="characters"><button class="btn w" type="submit">Redeem</button></form><div class="msg" id="pmsg"></div></div>
+ {% if not paid %}<div class="card"><h3>Redeem Promo Code</h3><div class="d">Enter a code to receive BOLTs. Discord must be linked.</div>
+  <form id="promo" class="row"><input class="i grow" id="code" placeholder="ENTER-CODE" maxlength="40" autocapitalize="characters"><button class="btn w" type="submit">Redeem</button></form><div class="msg" id="pmsg"></div></div>{% endif %}
  <div class="card" style="grid-column:1/-1"><div class="row sp"><div><h3>Active sessions</h3><div class="d" style="margin:0">Devices signed in to your account.</div></div><button class="btn sm red" id="rev">Sign out other devices</button></div><div id="sess" class="grid" style="margin-top:14px"></div></div>
 </div>
 {% endblock %}

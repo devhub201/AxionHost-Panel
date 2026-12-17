@@ -19,7 +19,7 @@ DEFAULT_SETTINGS = {
     "site_name": "AxionHost", "discord_invite": "", "announcement": "",
     "maintenance": "0", "registration_open": "1", "email_signup": "1",
     "bolts_per_invite": "200", "referral_new": "25", "referral_reward": "100", "referral_max": "50", "snapshots_per_server": "2", "ports_per_server": "3", "port_range": "30000-39999", "abuse_cpu_pct": "95", "abuse_minutes": "20", "abuse_action": "alert", "node_disk_alert_pct": "10", "node_load_factor": "1.5", "daily_bolts": "50", "booster_bonus": "500",
-    "signup_bonus": "0", "max_servers_per_user": "3", "grace_days": "3",
+    "paid_mode": "1", "signup_bonus": "0", "max_servers_per_user": "3", "grace_days": "3",
     "delete_after_days": "7", "billing_days": "30", "refund_on_fail": "1",
     "min_password": "8", "invite_min_age_days": "3", "maintenance_pages": "", "maintenance_msg": "",
 }
@@ -165,10 +165,18 @@ def init_db(db):
         if not db.execute("SELECT 1 FROM quests LIMIT 1").fetchone():
             for q in SEED_QUESTS: db.execute("INSERT INTO quests(key,title,blurb,bolts,kind) VALUES(?,?,?,?,?)", q)
 
+def _paid_env():
+    v = os.environ.get("AXION_PAID_MODE")
+    return v if v in ("0", "1") else None
+
 def get_settings(db):
     s = dict(DEFAULT_SETTINGS)
     for r in db.execute("SELECT k,v FROM settings"): s[r["k"]] = r["v"]
+    e = _paid_env()
+    if e is not None: s["paid_mode"] = e      # AXION_PAID_MODE=0 only for the legacy BOLTs test-suite
     return s
+
+def paid_mode(db): return get_settings(db).get("paid_mode") == "1"
 
 def geti(s, k):
     try: return int(float(s.get(k, DEFAULT_SETTINGS.get(k, 0))))
@@ -256,7 +264,7 @@ def create_server_row(db, cfg, user, plan, node, image, name):
     cname = "axp-%d-%s" % (user["id"], secrets.token_hex(3))
     t = now()
     pw = gen_password()
-    add_bolts(db, user["id"], -plan_price(plan), "Deploy " + plan["name"] + (" (sale -%d%%)" % sale_active(plan) if sale_active(plan) else ""), cname)
+    if get_settings(db).get("paid_mode") != "1": add_bolts(db, user["id"], -plan_price(plan), "Deploy " + plan["name"] + (" (sale -%d%%)" % sale_active(plan) if sale_active(plan) else ""), cname)
     cur = db.execute("""INSERT INTO servers(user_id,plan_key,plan_name,node_id,name,container,image_key,lxc_image,type,cpu,ram,disk,price,status,ssh_port,root_pw_enc,created_at,expires_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'provisioning',?,?,?,?)""",
         (user["id"], plan["key"], plan["name"], node["id"], name, cname, image["key"], image["lxc_image"], plan["type"], plan["cpu"], plan["ram"], plan["disk"],

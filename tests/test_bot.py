@@ -1,3 +1,4 @@
+import os as _os; _os.environ.setdefault("AXION_PAID_MODE", "0")   # legacy BOLTs flow; paid mode has its own tests (test_paid.py)
 import asyncio, os, sys, tempfile, types
 from unittest.mock import MagicMock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))

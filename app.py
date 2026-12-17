@@ -142,10 +142,11 @@ def create_app(cfg=None, http=None):
     def ctx():
         u = current(); s = S()
         return dict(user=pub_user(u) if u else None, csrf=g._sess["csrf"] if u else "", site=s, version=core.PANEL_VERSION,
-                    providers=dict(discord=bool(cfg["discord_client_id"]), google=bool(cfg["google_client_id"])), staff=bool(u and ROLES[u["role"]] >= 1))
+                    providers=dict(discord=bool(cfg["discord_client_id"]), google=bool(cfg["google_client_id"])), staff=bool(u and ROLES[u["role"]] >= 1), paid=s.get("paid_mode") == "1")
 
     @app.get("/")
     def home():
+        if core.paid_mode(db): return redirect("/dashboard" if current() else "/login")      # paid panel: sign in first, no public page
         plans = [dict(r) for r in db.execute("SELECT * FROM plans WHERE enabled=1 ORDER BY sort,bolts")]
         return render_template("home.html", **ctx(), plans=plans)
     @app.get("/login")
@@ -155,13 +156,13 @@ def create_app(cfg=None, http=None):
     @app.get("/dashboard")
     def dashboard(): return page("dashboard.html", "user", key="dashboard")
     @app.get("/deploy")
-    def deploy_page(): return page("deploy.html", "user", key="deploy")
+    def deploy_page(): return redirect("/dashboard") if core.paid_mode(db) else page("deploy.html", "user", key="deploy")
     @app.get("/servers/<int:sid>")
     def server_page(sid): return page("server.html", "user", key="dashboard", sid=sid)
     @app.get("/earn")
-    def earn_page(): return page("earn.html", "user", key="earn")
+    def earn_page(): return redirect("/dashboard") if core.paid_mode(db) else page("earn.html", "user", key="earn")
     @app.get("/billing")
-    def billing_page(): return page("billing.html", "user", key="billing")
+    def billing_page(): return redirect("/dashboard") if core.paid_mode(db) else page("billing.html", "user", key="billing")
     @app.get("/settings")
     def settings_page(): return page("settings.html", "user", key="settings")
     @app.get("/admin")
@@ -579,6 +580,7 @@ def create_app(cfg=None, http=None):
     @app.post("/api/servers/<int:sid>/autorenew")
     @api()
     def server_autorenew(sid):
+        if core.paid_mode(db): return err("Renewals are handled by AxionHost", 403)
         if not own(sid): return err("Server not found", 404)
         db.execute("UPDATE servers SET auto_renew=? WHERE id=?", (1 if body().get("on") else 0, sid)); return ok()
 
@@ -664,6 +666,12 @@ def create_app(cfg=None, http=None):
     @app.post("/api/admin/tickets/<int:tid>/close")
     @A("support", rate=(60, 300))
     def a_ticket_close(tid): return run(lambda: ops.ticket_close(db, current()["id"], tid, True, ip()) and None)
+
+    @app.post("/api/admin/vps")
+    @A("admin", rate=(20, 60))
+    def a_give_vps():
+        d = body()
+        return run(lambda: dict(id=ops.staff_deploy(db, cfg, current()["id"], d.get("user"), d.get("plan"), d.get("node"), d.get("image"), d.get("name"), geti(d, "days"), ip())))
 
     @app.post("/api/admin/giveall")
     @A("owner", rate=(12, 300))

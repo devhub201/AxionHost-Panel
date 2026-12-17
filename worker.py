@@ -735,7 +735,7 @@ class Worker(qemu_vm.QemuMixin):
             if left > 0: continue
             owner = self.db.execute("SELECT bolts FROM users WHERE id=?", (r["user_id"],)).fetchone()
             if r["suspended"] and not r["suspend_reason"].startswith("billing"): continue   # admin / mining suspensions are never auto-lifted
-            if r["auto_renew"] and owner and owner["bolts"] >= r["price"]:
+            if s.get("paid_mode") != "1" and r["auto_renew"] and owner and owner["bolts"] >= r["price"]:
                 try:
                     with tx(self.db):
                         add_bolts(self.db, r["user_id"], -r["price"], "Auto-renew " + r["name"], r["container"])

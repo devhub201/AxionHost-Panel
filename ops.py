@@ -8,6 +8,7 @@ class OpError(Exception):
     def __init__(self, msg, code=400): super().__init__(msg); self.msg, self.code = msg, code
 
 def claim_daily(db, uid):
+    if core.get_settings(db).get("paid_mode") == "1": raise OpError("Not available", 404)
     s = core.get_settings(db); amt = geti(s, "daily_bolts")
     with tx(db):
         row = db.execute("SELECT last_daily FROM users WHERE id=?", (uid,)).fetchone()
@@ -18,6 +19,7 @@ def claim_daily(db, uid):
     return dict(bolts=nb, gained=amt)
 
 def redeem_promo(db, user, code):
+    if core.get_settings(db).get("paid_mode") == "1": raise OpError("Not available", 404)
     code = (code or "").strip().upper()[:40]
     if not user["discord_id"]: raise OpError("Link your Discord account first to redeem promo codes", 403)
     if not code: raise OpError("Enter a code")
@@ -45,6 +47,7 @@ def list_quests(db, u):
     return out
 
 def claim_quest(db, u, key):
+    if core.get_settings(db).get("paid_mode") == "1": raise OpError("Not available", 404)
     q = db.execute("SELECT * FROM quests WHERE key=? AND enabled=1", (key,)).fetchone()
     if not q: raise OpError("Unknown quest", 404)
     if not quest_done(db, q, u): raise OpError("Quest not completed yet")
@@ -98,18 +101,20 @@ def admin_deploy(db, cfg, actor, discord_id, discord_name, plan_key, node_id, im
     nid = pick_node(db, cfg) if str(node_id or "auto") == "auto" else int(node_id)
     user, pw = ensure_discord_user(db, discord_id, discord_name)
     try:
-        if free:
+        if free and core.get_settings(db).get("paid_mode") != "1":
             with tx(db):
                 have = db.execute("SELECT bolts FROM users WHERE id=?", (user["id"],)).fetchone()[0]
                 if have < core.plan_price(plan): add_bolts(db, user["id"], core.plan_price(plan) - have, "Staff grant: server %s" % plan["name"], "grant:%s" % actor)
-        sid = deploy(db, cfg, dict(user), plan["key"], nid, img["key"], name or (re.sub(r"[^A-Za-z0-9._-]", "", discord_name or "")[:20] or "my") + "-vps", ip)
+        sid = deploy(db, cfg, dict(user), plan["key"], nid, img["key"], name or (re.sub(r"[^A-Za-z0-9._-]", "", discord_name or "")[:20] or "my") + "-vps", ip, staff=True)
     except OpError:
         raise
     audit(db, actor, "server.admin_deploy", sid, "for user %s%s" % (user["id"], " (new account)" if pw else ""), ip)
     return dict(server_id=sid, user=db.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone(), password=pw, email=user["email"], new=pw is not None)
 
-def deploy(db, cfg, user, plan_key, node_id, image_key, name, ip=""):
-    s = core.get_settings(db); name = (name or "").strip() or "my-server"
+def deploy(db, cfg, user, plan_key, node_id, image_key, name, ip="", staff=False):
+    s = core.get_settings(db)
+    if s.get("paid_mode") == "1" and not staff: raise OpError("Servers are set up by AxionHost. Contact support to get yours.", 403)
+    name = (name or "").strip() or "my-server"
     if not NAME_RE.match(name): raise OpError("Server name: 2-32 letters, numbers, space . _ -")
     with tx(db):
         u = db.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
@@ -127,8 +132,9 @@ def deploy(db, cfg, user, plan_key, node_id, image_key, name, ip=""):
         try: sid = core.create_server_row(db, cfg, u, dict(plan), dict(node), dict(img), name)
         except Insufficient: raise OpError("Not enough BOLTs. You need %d, you have %d." % (core.plan_price(plan), u["bolts"]), 402)
         audit(db, u["id"], "server.deploy", sid, plan["key"], ip)
-    try: referral_reward(db, u["id"])
-    except Exception: pass
+    if s.get("paid_mode") != "1":
+        try: referral_reward(db, u["id"])
+        except Exception: pass
     return sid
 
 def owned(db, uid, sid):
@@ -173,6 +179,7 @@ def tool_action(db, uid, sid, kind, act, ip=""):
 
 def renew(db, uid, sid, ip=""):
     s = core.get_settings(db)
+    if s.get("paid_mode") == "1": raise OpError("Renewals are handled by AxionHost. Contact support to extend your VPS.", 403)
     with tx(db):
         r = owned(db, uid, sid)
         if not r: raise OpError("Server not found", 404)
@@ -392,3 +399,18 @@ def ticket_close(db, actor, tid, staff=False, ip=""):
 
 def ticket_thread(db, tid):
     return [dict(id=m["id"], staff=bool(m["staff"]), body=m["body"], at=m["created"], who=m["username"] or "user") for m in db.execute("SELECT m.*,u.username FROM ticket_msgs m LEFT JOIN users u ON u.id=m.user_id WHERE m.ticket_id=? ORDER BY m.id", (tid,))]
+
+
+def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, days=0, ip=""):
+    """Admin panel: give a VPS to an existing user (id, email or username). Never charges anything. days = how long it runs (0 = billing_days)."""
+    ref = str(user_ref or "").strip()
+    u = (db.execute("SELECT * FROM users WHERE id=?", (int(ref),)).fetchone() if ref.isdigit() else None) or \
+        db.execute("SELECT * FROM users WHERE lower(email)=lower(?) OR lower(username)=lower(?)", (ref, ref)).fetchone()
+    if not u: raise OpError("No user with that id, email or username", 404)
+    if u["banned"] if "banned" in u.keys() else False: raise OpError("That user is banned")
+    sid = deploy(db, cfg, dict(u), plan_key, node_id or "auto", image_key, name, ip, staff=True)
+    if days:
+        if not 1 <= int(days) <= 3650: raise OpError("Days must be 1-3650")
+        db.execute("UPDATE servers SET expires_at=? WHERE id=?", (now() + int(days) * 86400, sid))
+    audit(db, actor, "admin.vps.give", sid, "to user %s" % u["id"], ip)
+    return sid

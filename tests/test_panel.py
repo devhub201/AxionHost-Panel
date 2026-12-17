@@ -1,3 +1,4 @@
+import os as _os; _os.environ.setdefault("AXION_PAID_MODE", "0")   # legacy BOLTs flow; paid mode has its own tests (test_paid.py)
 import json, os, sys, tempfile, time, urllib.parse
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import core, ops, app as appmod, worker

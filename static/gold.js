@@ -4,7 +4,7 @@
   const D = document, p = D.getElementById("pal"); if (!p) return;
   const inp = D.getElementById("pq"), list = D.getElementById("pl"), staff = (D.querySelector(".shell") || {}).dataset && D.querySelector(".shell").dataset.staff === "1";
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const pages = [["My VPS", "/dashboard"], ["Deploy a VPS", "/deploy"], ["Earn BOLTs", "/earn"], ["Billing and history", "/billing"], ["Support tickets", "/support"], ["Account settings", "/settings"]].concat(staff ? [["Admin", "/admin"]] : []);
+  const pages = (window.PAID ? [["Home", "/dashboard"]] : [["My VPS", "/dashboard"], ["Deploy a VPS", "/deploy"], ["Earn BOLTs", "/earn"], ["Billing and history", "/billing"]]).concat([["Support tickets", "/support"], ["Account settings", "/settings"]]).concat(staff ? [["Admin", "/admin"]] : []);
   let servers = null, sel = 0, items = [];
   const ico = '<svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
   async function load() {

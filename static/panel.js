@@ -1,4 +1,5 @@
 "use strict";
+window.PAID = document.body.dataset.paid === "1";
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const CSRF = ($('meta[name=csrf]') || {}).content || "";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -87,6 +88,9 @@ P.deploy = () => {
 
 P.server = () => {
   const sid = $("#sv").dataset.sid, V = $("#sv"); let me = null, timer;
+  const PAID = !!window.PAID, TABS = [["overview", "Overview"], ["console", "Console"], ["network", "Network & snapshots"], ["tools", "Tools"], ["settings", "Settings"]];
+  let tab = (location.hash || "").slice(1); if (!TABS.some(t => t[0] === tab)) tab = "overview";
+  const setTab = t => { tab = t; V.dataset.tab = t; history.replaceState(null, "", "#" + t); $$(".vtabs a").forEach(a => a.classList.toggle("on", a.dataset.tab === t)); window.dispatchEvent(new Event("resize")); };
   window.AXT && AXT.init(sid, () => setTimeout(load, 400));
   async function load() {
     const r = await api("GET", "/api/servers/" + sid);
@@ -96,35 +100,39 @@ P.server = () => {
     const crow = (l, v, id) => `<div class="crow"><span>${l}</span><code>${esc(v)}</code><button data-copy="${esc(v)}" ${id ? 'id="' + id + '"' : ""}>Copy</button></div>`;
     V.innerHTML = `<div class="hero"><div class="top2"><div><a class="sub" href="/dashboard">← All servers</a><h1>${esc(s.name)}</h1>
       <div class="meta">${pill(s.status, s.suspended)}<span><b>${esc(s.plan_name)}</b></span><span>${esc((nd.flag || "") + " " + (nd.name || ""))}</span><span>${esc(s.image_key || "")}</span><span>#${s.id}</span></div></div>
-      <div class="meta" style="text-align:right"><div><div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase">Renews</div><b style="font-size:18px">${left(s.expires_at)}</b></div></div></div>
+      <div class="meta" style="text-align:right"><div><div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase">${PAID ? "Expires on" : "Renews"}</div><b style="font-size:18px">${PAID ? dday(s.expires_at) : left(s.expires_at)}</b>${PAID ? `<div class="sub">${left(s.expires_at)}</div>` : ""}</div></div></div>
       <div class="acts"><button class="btn w" data-a="start" ${off || running ? "disabled" : ""}>▶ Start</button><button class="btn" data-a="restart" ${off || !running ? "disabled" : ""}>⟳ Restart</button><button class="btn" data-a="stop" ${off || !running ? "disabled" : ""}>■ Stop</button><button class="btn" id="cr" ${busyNow ? "disabled" : ""}>🔑 Root password</button></div></div>
-    ${s.suspended ? `<div class="card" style="border-color:rgba(248,113,113,.4);margin-bottom:16px"><b>Suspended</b><div class="sub">${esc(s.suspend_reason)}${s.suspend_reason.startsWith("billing") ? " — renew to restore it." : ""}</div></div>` : ""}
+    <div class="vtabs">${TABS.map(([k, l]) => `<a data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</a>`).join("")}</div>
+    ${s.suspended ? `<div class="card" style="border-color:rgba(248,113,113,.4);margin-bottom:16px"><b>Suspended</b><div class="sub">${esc(s.suspend_reason)}${PAID ? " — contact support." : s.suspend_reason.startsWith("billing") ? " — renew to restore it." : ""}</div></div>` : ""}
     ${s.status === "provisioning" ? '<div class="card" style="margin-bottom:16px"><b>Setting up your server…</b><div class="sub">Pulling the image and installing SSH. Usually 1–3 minutes. This page updates automatically.</div><div class="bar" style="margin-top:12px"><i style="width:60%;animation:pulse 1.2s infinite"></i></div></div>' : ""}
-    <div class="sp-tiles"><div class="tile"><div class="l">CPU</div><b>${s.cpu}<small>vCPU</small></b><div class="s">dedicated limit</div></div><div class="tile"><div class="l">Memory</div><b>${s.ram}<small>GB</small></b><div class="s">RAM, no swap</div></div>
-      <div class="tile"><div class="l">Storage</div><b>${s.disk}<small>GB</small></b><div class="s">${s.disk_info && s.disk_info.available ? s.disk_info.pct + "% used" : "SSD"}</div></div><div class="tile"><div class="l">Price</div><b>${num(s.price)}<small>BOLTs</small></b><div class="s">per 30 days</div></div></div>
+    <div class="sp-tiles" data-pane="overview"><div class="tile"><div class="l">CPU</div><b>${s.cpu}<small>vCPU</small></b><div class="s">dedicated limit</div></div><div class="tile"><div class="l">Memory</div><b>${s.ram}<small>GB</small></b><div class="s">RAM, no swap</div></div>
+      <div class="tile"><div class="l">Storage</div><b>${s.disk}<small>GB</small></b><div class="s">${s.disk_info && s.disk_info.available ? s.disk_info.pct + "% used" : "SSD"}</div></div>${PAID ? `<div class="tile"><div class="l">Expires</div><b style="font-size:20px">${dday(s.expires_at)}</b><div class="s">${left(s.expires_at)}</div></div>` : `<div class="tile"><div class="l">Price</div><b>${num(s.price)}<small>BOLTs</small></b><div class="s">per 30 days</div></div>`}</div>
     <div class="sgrid"><div>
-      <div id="tslot"></div><div id="uslot"></div><div id="gslot"></div><div id="xslot"></div><div id="tools"></div>
-      ${diskCard(s.disk_info)}
-      ${r.jobs.length ? `<div class="card"><h3>Recent activity</h3><div class="tl" style="margin-top:8px">${r.jobs.slice(0, 8).map(j => `<div class="${esc(j.status)}"><i></i><span>${esc(j.action)}${j.status === "failed" ? ' <span class="sub">— ' + esc(j.result) + "</span>" : ""}</span><em>${esc(j.status)} • ${dt(j.created)}</em></div>`).join("")}</div></div>` : ""}
+      <div id="tslot" data-pane="console"></div><div id="uslot" data-pane="overview"></div><div id="gslot" data-pane="overview"></div><div id="xslot" data-pane="network"></div><div id="tools" data-pane="tools"></div>
+      <div data-pane="overview">${diskCard(s.disk_info)}</div>
+      ${r.jobs.length ? `<div class="card" data-pane="overview"><h3>Recent activity</h3><div class="tl" style="margin-top:8px">${r.jobs.slice(0, 8).map(j => `<div class="${esc(j.status)}"><i></i><span>${esc(j.action)}${j.status === "failed" ? ' <span class="sub">— ' + esc(j.result) + "</span>" : ""}</span><em>${esc(j.status)} • ${dt(j.created)}</em></div>`).join("")}</div></div>` : ""}
     </div><div>
-      <div class="card"><h3>Connect</h3><div class="d">Log in as <b>root</b>. Your login screen shows these specs and the AxionHost banner.</div><div class="conn">
+      <div class="card" data-pane="overview console"><h3>Connect</h3><div class="d">Log in as <b>root</b>. Your login screen shows these specs and the AxionHost banner.</div><div class="conn">
         ${s.ssh ? crow("SSH", s.ssh, "cp") + crow("Host", nd.host || "-") + crow("Port", String(s.ssh_port || "-")) : (s.direct_ssh === false ? '<div class="sub">Direct SSH ports are not open on this node. Use the browser terminal, or start Pinggy / SSHX below.</div>' : "")}
         ${crow("User", "root")}</div></div>
-      <div class="card"><h3>Billing</h3><div class="d">${num(s.price)} BOLTs every 30 days.</div><div class="exp ${daysLeft < 3 ? "low" : ""}"><i style="width:${pctLeft}%"></i></div><div class="row sp"><span class="sub">${dt(s.expires_at)}</span><b>${left(s.expires_at)}</b></div>
-        <div class="row sp" style="margin-top:14px"><button class="btn w sm" id="rn" ${busyNow ? "disabled" : ""}>Renew now (+30 days)</button><label class="row" style="gap:8px;font-size:13px;color:var(--mut)">Auto-renew <span class="sw"><input type="checkbox" id="ar" ${s.auto_renew ? "checked" : ""}><span></span></span></label></div></div>
-      <div class="card"><h3>Details</h3><dl class="kvl"><dt>Container</dt><dd><code>${esc(s.container)}</code></dd><dt>Image</dt><dd>${esc(s.image_key || "-")}</dd><dt>Type</dt><dd>${esc(s.type)}</dd><dt>Created</dt><dd>${dday(s.created_at)}</dd></dl></div>
-      <div class="card"><h3>Manage</h3><div class="d">Rename, reinstall or delete.</div><div class="row"><input class="i grow" id="rn2" value="${esc(s.name)}" maxlength="32"><button class="btn sm" id="rns">Save</button></div>
+      ${PAID ? `<div class="card" data-pane="overview"><h3>Expiry</h3><div class="d">Your VPS is managed by AxionHost. Need more time or a bigger plan? <a href="/support" style="color:var(--g2,#e8b84a)">Open a ticket</a>.</div><div class="exp ${daysLeft < 3 ? "low" : ""}"><i style="width:${pctLeft}%"></i></div><div class="row sp"><span class="sub">Expires ${dt(s.expires_at)}</span><b>${left(s.expires_at)}</b></div></div>` : ""}
+      ${PAID ? "" : `<div class="card" data-pane="overview"><h3>Billing</h3><div class="d">${num(s.price)} BOLTs every 30 days.</div><div class="exp ${daysLeft < 3 ? "low" : ""}"><i style="width:${pctLeft}%"></i></div><div class="row sp"><span class="sub">${dt(s.expires_at)}</span><b>${left(s.expires_at)}</b></div>
+        <div class="row sp" style="margin-top:14px"><button class="btn w sm" id="rn" ${busyNow ? "disabled" : ""}>Renew now (+30 days)</button><label class="row" style="gap:8px;font-size:13px;color:var(--mut)">Auto-renew <span class="sw"><input type="checkbox" id="ar" ${s.auto_renew ? "checked" : ""}><span></span></span></label></div></div>`}
+      <div class="card" data-pane="overview"><h3>Details</h3><dl class="kvl"><dt>Container</dt><dd><code>${esc(s.container)}</code></dd><dt>Image</dt><dd>${esc(s.image_key || "-")}</dd><dt>Type</dt><dd>${esc(s.type)}</dd><dt>Created</dt><dd>${dday(s.created_at)}</dd></dl></div>
+      <div class="card" data-pane="settings"><h3>Manage</h3><div class="d">Rename, reinstall or delete.</div><div class="row"><input class="i grow" id="rn2" value="${esc(s.name)}" maxlength="32"><button class="btn sm" id="rns">Save</button></div>
         <div class="row" style="margin-top:12px"><button class="btn sm" id="re" ${busyNow || (s.suspended && !s.suspend_reason.startsWith("billing")) ? "disabled" : ""}>Reinstall</button><button class="btn sm red" id="del" ${busyNow ? "disabled" : ""}>Delete</button></div></div>
     </div></div>`;
+    V.dataset.tab = tab; $$(".vtabs a").forEach(a => a.onclick = () => setTab(a.dataset.tab));
     $$("[data-a]").forEach(b => b.onclick = () => act(b.dataset.a));
     window.AXT && AXT.update(s, r.tools || {}); window.AXG && AXG.mount(sid, s.status === "running"); window.AXE && AXE.mount(sid, s);
     $$("[data-copy]").forEach(b => b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(b.dataset.copy).then(() => toast("Copied")); });
-    $("#cr").onclick = creds; $("#rn").onclick = renew; $("#del").onclick = del; $("#re").onclick = reinstall;
-    $("#ar").onchange = async e => { const x = await api("POST", `/api/servers/${sid}/autorenew`, { on: e.target.checked }); toast(x.ok ? "Auto-renew " + (e.target.checked ? "on" : "off") : x.error, !x.ok); };
+    $("#cr").onclick = creds; if ($("#rn")) $("#rn").onclick = renew; $("#del").onclick = del; $("#re").onclick = reinstall;
+    if ($("#ar")) $("#ar").onchange = async e => { const x = await api("POST", `/api/servers/${sid}/autorenew`, { on: e.target.checked }); toast(x.ok ? "Auto-renew " + (e.target.checked ? "on" : "off") : x.error, !x.ok); };
     $("#rns").onclick = async () => { const x = await api("POST", `/api/servers/${sid}/rename`, { name: $("#rn2").value }); toast(x.ok ? "Saved" : x.error, !x.ok); if (x.ok) load(); };
     clearTimeout(timer); timer = setTimeout(load, busyNow || r.jobs.some(j => ["queued", "running"].includes(j.status)) ? 3500 : 20000);
     if (s.status === "deleting" || s.status === "deleted") timer = setTimeout(() => api("GET", "/api/servers/" + sid).then(x => { if (!x.ok) location.href = "/dashboard"; }), 4000);
   }
+  window.addEventListener("hashchange", () => { const t = location.hash.slice(1); if (TABS.some(x => x[0] === t) && t !== tab) setTab(t); });
   async function act(a, extra) { const r = await api("POST", `/api/servers/${sid}/action`, Object.assign({ action: a }, extra)); toast(r.ok ? "Queued: " + a : r.error, !r.ok); if (r.ok) setTimeout(load, 700); }
   async function renew() { const r = await api("POST", `/api/servers/${sid}/renew`); toast(r.ok ? "Renewed for 30 days" : r.error, !r.ok); if (r.ok) { const m = await api("GET", "/api/me"); if (m.ok) setBal(m.user.bolts); load(); } }
   function del() { modal(`<h3>Delete server?</h3><p class="sub">This permanently destroys the server and all its data. No refund.</p><div class="row" style="margin-top:18px;justify-content:flex-end"><button class="btn" data-close>Cancel</button><button class="btn red" id="y">Delete forever</button></div>`, m => $("#y", m).onclick = () => { closeModal(); act("delete"); }); }
