@@ -19,7 +19,7 @@ DEFAULT_SETTINGS = {
     "site_name": "AxionHost", "discord_invite": "", "announcement": "",
     "maintenance": "0", "registration_open": "1", "email_signup": "1",
     "bolts_per_invite": "200", "referral_new": "25", "referral_reward": "100", "referral_max": "50", "snapshots_per_server": "2", "ports_per_server": "3", "port_range": "30000-39999", "abuse_cpu_pct": "95", "abuse_minutes": "20", "abuse_action": "alert", "node_disk_alert_pct": "10", "node_load_factor": "1.5", "daily_bolts": "50", "booster_bonus": "500",
-    "paid_mode": "1", "signup_bonus": "0", "max_servers_per_user": "3", "grace_days": "3",
+    "paid_mode": "1", "nested_virt": "1", "signup_bonus": "0", "max_servers_per_user": "3", "grace_days": "3",
     "delete_after_days": "7", "billing_days": "30", "refund_on_fail": "1",
     "min_password": "8", "invite_min_age_days": "3", "maintenance_pages": "", "maintenance_msg": "",
 }
@@ -139,9 +139,9 @@ def init_db(db):
     for tbl, add in (("nodes", (("listen", "TEXT NOT NULL DEFAULT '0.0.0.0'"), ("transport", "TEXT NOT NULL DEFAULT 'local'"), ("ssh_host", "TEXT DEFAULT ''"), ("ssh_port", "INTEGER DEFAULT 22"),
                                   ("ssh_user", "TEXT DEFAULT 'root'"), ("ssh_pass_enc", "TEXT DEFAULT ''"), ("direct_ssh", "INTEGER NOT NULL DEFAULT 1"), ("cpu_total", "INTEGER"), ("ram_total", "INTEGER"),
                                   ("disk_total", "INTEGER"), ("disk_free", "INTEGER"), ("load1", "REAL"), ("health", "TEXT NOT NULL DEFAULT 'unknown'"), ("health_note", "TEXT DEFAULT ''"), ("seen_at", "INTEGER DEFAULT 0"))),
-                     ("servers", (("cpu_pct", "REAL"), ("mem_used", "INTEGER"), ("stat_at", "INTEGER"), ("abuse_streak", "INTEGER NOT NULL DEFAULT 0"), ("abuse_flag", "INTEGER NOT NULL DEFAULT 0"))),
+                     ("servers", (("cpu_pct", "REAL"), ("mem_used", "INTEGER"), ("stat_at", "INTEGER"), ("abuse_streak", "INTEGER NOT NULL DEFAULT 0"), ("abuse_flag", "INTEGER NOT NULL DEFAULT 0"), ("prov_step", "INTEGER"))),
                      ("users", (("ref_code", "TEXT"), ("referred_by", "INTEGER"), ("ref_paid", "INTEGER NOT NULL DEFAULT 0"))),
-                     ("nodes", (("alert_state", "TEXT NOT NULL DEFAULT ''"),))):
+                     ("nodes", (("alert_state", "TEXT NOT NULL DEFAULT ''"), ("key_auth", "INTEGER NOT NULL DEFAULT 0"), ("enroll_id", "TEXT DEFAULT ''"), ("enroll_hash", "TEXT DEFAULT ''"), ("enroll_expires", "INTEGER DEFAULT 0"), ("engine", "TEXT DEFAULT ''"), ("enroll_state", "TEXT DEFAULT ''")))):
         have = {r[1] for r in db.execute("PRAGMA table_info(%s)" % tbl)}
         for col, typ in add:
             if col not in have: db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tbl, col, typ))

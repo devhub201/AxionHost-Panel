@@ -53,7 +53,7 @@ ck("limits from plan", run[run.index("--memory") + 1] == "%dm" % (nano["ram"] * 
 ck("ssh port published on node listen address", ("0.0.0.0:%d:22" % s["ssh_port"]) in run, j)
 ck("image mapped for docker", "debian:12" in run, j)
 ck("password only via stdin, never in argv", any(i[1].startswith("root:") for i in inputs) and not any("root:" in " ".join(x) for x in calls))
-ck("no lxc commands at all", all(x[0] == "docker" for x in calls))
+ck("no lxc commands at all", all(x[0] == "docker" or "/dev/kvm" in " ".join(x) for x in calls))
 bad = {"--privileged", "-v", "--volume", "--mount", "--net", "--network", "--pid", "--cap-add", "--device", "--ipc", "--userns", "--security-opt"}
 ck("no privileged/host-mount flags", not (bad & set(run)) and "docker.sock" not in j, j)
 # quota unsupported -> falls back, still deploys

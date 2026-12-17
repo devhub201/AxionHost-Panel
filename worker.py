@@ -190,7 +190,7 @@ class Worker(qemu_vm.QemuMixin):
         self.cur_node = n; return n
 
     def ssh_for(self, n):
-        key = (n["id"], n["ssh_host"], n["ssh_port"], n["ssh_user"], n["ssh_pass_enc"])
+        key = (n["id"], n["ssh_host"], n["ssh_port"], n["ssh_user"], n["ssh_pass_enc"], n["key_auth"])
         if key not in self._ssh:
             self._ssh = {k: v for k, v in self._ssh.items() if k[0] != n["id"]}
             try: pw = dec(self.cfg["secret_key"], n["ssh_pass_enc"]) if n["ssh_pass_enc"] else ""
@@ -240,10 +240,22 @@ class Worker(qemu_vm.QemuMixin):
         la = (node["listen"] if node else "") or "0.0.0.0"
         return la if core.LISTEN_RE.match(la) else "0.0.0.0"
 
+    def stage(self, s, n):
+        """Tell the panel which creation step is running (1-6; 7 = done). The progress card reads this."""
+        try: self.db.execute("UPDATE servers SET prov_step=? WHERE id=?", (n, s["id"])); self.db.commit() if hasattr(self.db, "commit") else None
+        except Exception: pass
+
+    def nested_ok(self):
+        """Nested virtualization on: give containers /dev/kvm (and /dev/net/tun) when this node has them."""
+        if str(core.get_settings(self.db).get("nested_virt", "1")) != "1": return []
+        rc, out = self._exec(["sh", "-c", "for d in /dev/kvm /dev/net/tun /dev/vhost-net; do [ -c $d ] && echo $d; done"], timeout=15)
+        return [l.strip() for l in out.splitlines() if l.strip() in ("/dev/kvm", "/dev/net/tun", "/dev/vhost-net")] if rc == 0 else []
+
     def provision_docker(self, s, image):
         if s["type"] == "vm": raise JobError("VM plans need the LXD engine")
         name = self.cname(s); img = docker_image(image)
         if not DOCKER_IMG_RE.match(img): raise JobError("bad image")
+        self.stage(s, 1)
         self.dk("rm", "-f", name, check=False, timeout=120)                          # idempotent re-run
         ram, cpu, disk = int(s["ram"]), int(s["cpu"]), int(s["disk"])
         host_cpus = self.host_cpus() or cpu
@@ -253,6 +265,8 @@ class Worker(qemu_vm.QemuMixin):
                 "--memory", "%dm" % (ram * 1024), "--memory-swap", "%dm" % (ram * 1024), "--cpus", str(cpu), "--pids-limit", "4096",
                 "-p", "%s:%d:22" % (self.listen_addr(s), int(s["ssh_port"]))]
         base += self.lxcfs_args()
+        for dev in self.nested_ok(): base += ["--device", "%s:%s" % (dev, dev)]
+        self.stage(s, 2)
         tail = ["--entrypoint", "sh", img, "-c", DOCKER_ENTRY]
         mode = str(self.cfg.get("docker_enforce_disk", "auto")).lower()
         quota = ["--storage-opt", "size=%d" % (disk * core.GB)]
@@ -265,14 +279,17 @@ class Worker(qemu_vm.QemuMixin):
                     self.dk(*base, *tail, timeout=900)
                 elif rc != 0: raise JobError("docker run failed: %s" % out[-300:])
             else: self.dk(*base, *tail, timeout=900)
+            self.stage(s, 3)
             for _ in range(30):
                 if self.dk("exec", name, "true", check=False, timeout=20)[0] == 0: break
                 self.sleep(1)
             else: raise JobError("container did not start")
+            self.stage(s, 4); self.dk("inspect", "-f", "{{.State.Running}}", name, check=False, timeout=20)
+            self.stage(s, 5)
             pw = dec(self.cfg["secret_key"], s["root_pw_enc"])
             self.dk("exec", "-i", name, "chpasswd", input="root:%s\n" % pw)
             self.dk("exec", "-i", name, "sh", "-c", "bash -s 2>/dev/null || sh -s", input=SSH_SETUP, timeout=420, check=False)
-            self.install_banner(s)
+            self.install_banner(s); self.stage(s, 6)
             if self.dk("exec", name, "sh", "-c", "test -x /usr/sbin/sshd", check=False)[0] != 0:
                 raise JobError("sshd could not be installed in the container (no internet from the node, or unsupported image)")
         except Exception:
@@ -319,35 +336,43 @@ class Worker(qemu_vm.QemuMixin):
         if self.docker_mode: return self.provision_docker(s, image)
         t = self.target(s)
         if not IMG_RE.match(image): raise JobError("bad image")
+        self.stage(s, 1)
         self.lxc("delete", t, "--force", check=False, timeout=120)                    # idempotent re-run
         self.lxc("init", image, t, "-s", self.cfg["lxc_storage_pool"], *(["--vm"] if s["type"] == "vm" else []), timeout=900)
         try:
+            self.stage(s, 2)
             self.lxc("config", "set", t, "limits.memory", "%dMB" % (int(s["ram"]) * 1024))
             self.lxc("config", "set", t, "limits.cpu", int(s["cpu"]))
             rc, _ = self.lxc("config", "device", "set", t, "root", "size=%dGB" % int(s["disk"]), check=False)
             if rc != 0: self.lxc("config", "device", "override", t, "root", "size=%dGB" % int(s["disk"]))
             if s["type"] != "vm":
-                for k, v in (("security.nesting", "true"), ("security.syscalls.intercept.mknod", "true"), ("security.syscalls.intercept.setxattr", "true")):
+                for k, v in (("security.nesting", "true"), ("security.syscalls.intercept.mknod", "true"), ("security.syscalls.intercept.setxattr", "true"), ("limits.memory.swap", "false")):
                     self.lxc("config", "set", t, k, v, check=False)
+                for dev in self.nested_ok():                                         # nested KVM / TUN for people who run VMs or VPNs inside their VPS
+                    self.lxc("config", "device", "add", t, "axdev" + dev.replace("/", "_"), "unix-char", "source=" + dev, "path=" + dev, check=False)
+            self.stage(s, 3)
             self.lxc("start", t, timeout=180)
             for _ in range(45):                                                       # wait until the guest answers
                 if self.lxc("exec", t, "--", "true", check=False, timeout=20)[0] == 0: break
                 self.sleep(2)
             else: raise JobError("guest did not become ready")
-            pw = dec(self.cfg["secret_key"], s["root_pw_enc"])
-            self.lxc("exec", t, "--", "chpasswd", input="root:%s\n" % pw)
-            self.lxc("exec", t, "--", "sh", "-c", "bash -s 2>/dev/null || sh -s", input=SSH_SETUP, timeout=420, check=False)
-            self.install_banner(s)
+            self.stage(s, 4)
             self.lxc("config", "device", "remove", t, "ssh", check=False)
             node = self.db.execute("SELECT listen FROM nodes WHERE id=?", (s["node_id"],)).fetchone()
             la = (node["listen"] if node else "") or "0.0.0.0"
             if not core.LISTEN_RE.match(la): la = "0.0.0.0"
             self.lxc("config", "device", "add", t, "ssh", "proxy", "listen=tcp:%s:%d" % (la, int(s["ssh_port"])), "connect=tcp:127.0.0.1:22")
+            self.stage(s, 5)
+            pw = dec(self.cfg["secret_key"], s["root_pw_enc"])
+            self.lxc("exec", t, "--", "chpasswd", input="root:%s\n" % pw)
+            self.lxc("exec", t, "--", "sh", "-c", "bash -s 2>/dev/null || sh -s", input=SSH_SETUP, timeout=420, check=False)
+            self.install_banner(s); self.stage(s, 6)
         except Exception:
             self.lxc("delete", t, "--force", check=False, timeout=120); raise
 
     def job_deploy(self, s, p):
         self.provision(s, s["lxc_image"])
+        self.db.execute("UPDATE servers SET prov_step=7 WHERE id=?", (s["id"],))
         self.db.execute("UPDATE servers SET status='running',disk_used=NULL,disk_checked=NULL WHERE id=?", (s["id"],))
         n = self.db.execute("SELECT host FROM nodes WHERE id=?", (s["node_id"],)).fetchone()
         ops.notify(self.db, s["user_id"], "Your server is ready", "**%s** (%s) is live.\n`ssh root@%s -p %s`\nPassword: panel → Server → Credentials." % (s["name"], s["plan_name"], (n and n["host"]) or "<node-ip>", s["ssh_port"]), "deploy_ok")

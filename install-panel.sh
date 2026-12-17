@@ -3,7 +3,9 @@
 # ║  AxionHost Panel — installer            Made by Peter Parker         ║
 # ║  Works on IPv4, dual-stack AND IPv6-only servers (Cloudflare Tunnel) ║
 # ╚══════════════════════════════════════════════════════════════════════╝
-# Usage:  sudo ./install-panel.sh [install|update|status|logs|restart|doctor|cloudflare|engine docker|lxd|lxc|show|uninstall]
+# Usage:  sudo ./install-panel.sh            (asks: A Panel / B Node)
+#         sudo ./install-panel.sh node --url URL --token AXN-... --secret ...
+#         sudo ./install-panel.sh [install|update|status|logs|restart|doctor|cloudflare|engine docker|lxd|lxc|show|uninstall]
 set -u
 export LC_ALL=C.UTF-8 2>/dev/null || true
 BRAND="AxionHost"; SVC="axionhost"; ACC=255
@@ -241,6 +243,67 @@ box() { # lines...
   for l in "$@"; do printf '  %s║%s %s%*s %s║%s\n' "$A" "$N" "$l" $((w-${#l})) "" "$A" "$N"; done
   printf '  %s╚%s╝%s\n' "$A" "$(printf '═%.0s' $(seq 1 $((w+2))))" "$N"
 }
+# ---------- node installer (option B) ----------
+node_json() { python3 - "$@" <<'PY'
+import json, sys
+k = sys.argv[1:]; print(json.dumps(dict(zip(k[0::2], [int(v) if v.isdigit() and n == "port" else v for n, v in zip(k[0::2], k[1::2])]))))
+PY
+}
+node_post() {   # node_post path json  -> prints body; returns 0 only when the panel said ok:true
+  local out; out=$(curl -sS --max-time 70 -H 'Content-Type: application/json' -d "$2" "$NURL$1" 2>&1) || { printf '%s' "$out"; return 2; }
+  printf '%s' "$out" | python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print("Panel answered with something that is not JSON - is the URL right?"); sys.exit(2)
+print(json.dumps(d)); sys.exit(0 if d.get("ok") else 1)'
+}
+jget() { python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print(d.get(sys.argv[2],""))' "$1" "$2"; }
+cmd_node() { need_root; mkdir -p "$(dirname "$LOG")"; : > "$LOG"; banner
+  NURL=""; NTOK=""; NSEC=""; local a
+  while [ $# -gt 0 ]; do case "$1" in --url) NURL="${2:-}"; shift 2;; --token) NTOK="${2:-}"; shift 2;; --secret) NSEC="${2:-}"; shift 2;; *) shift;; esac; done
+  head_ "Node setup"
+  info "In your panel: Admin → Nodes → Connect a node. It shows the URL, token and secret."
+  [ -n "$NURL" ] || NURL=$(ask "Panel URL (https://panel.example.com)")
+  [ -n "$NTOK" ] || NTOK=$(ask "Node token (AXN-XXXXXXXX)")
+  [ -n "$NSEC" ] || NSEC=$(asks "Node secret (hidden)")
+  NURL="${NURL%/}"; case "$NURL" in http://*|https://*) ;; *) bad "The URL must start with https:// (or http://)"; exit 1;; esac
+  [ -n "$NTOK" ] && [ -n "$NSEC" ] || { bad "Token and secret are required"; exit 1; }
+  head_ "1 · Checking this server"
+  detect_net; ipv6_only_fixes
+  [ "$HAS4" = 1 ] && ok "Public IPv4: ${IP4:-yes}" || warn "No public IPv4 - the panel must reach this node over IPv6 (${IP6:-none})"
+  local cores ram; cores=$(nproc 2>/dev/null || echo ?); ram=$(awk '/MemTotal/{printf "%.0f", $2/1048576}' /proc/meminfo 2>/dev/null)
+  ok "${cores} CPU cores, ${ram:-?} GB RAM"
+  if [ -c /dev/kvm ]; then ok "/dev/kvm present - VPS can run nested virtualization (KVM inside the VPS)"; else warn "No /dev/kvm on this machine - VPS can still run, but KVM inside a VPS will not work here"; fi
+  printf '\n  %sPanel check%s\n' "$B" "$N"
+  local out; out=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$NURL/healthz" 2>&1) || true
+  [ "$out" = 200 ] && ok "Panel reachable: $NURL" || { bad "Cannot reach $NURL/healthz (got: ${out:-nothing}). Check the URL and that the panel is online."; exit 1; }
+  head_ "2 · Dependencies"
+  step "OpenSSH server, curl, python3" bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq openssh-server curl ca-certificates python3 iproute2' || exit 1
+  systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
+  local SPORT; SPORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}'); SPORT=${SPORT:-22}; ok "SSH is listening on port $SPORT"
+  printf '\n  %sVPS engine for this node%s\n    1) %sDocker%s  - works on almost any server\n    2) LXD     system containers or VMs\n    3) LXC     plain LXC containers (best inside another container/VPS)\n    4) QEMU    full virtual machines\n' "$B" "$N" "$A" "$N"
+  local E; case "$(ask "Choose" 1)" in 2) E=lxd;; 3) E=lxc;; 4) E=qemu;; *) E=docker;; esac
+  head_ "3 · Installing the $E engine"
+  install_engine "$E" || { bad "Engine install failed - see $LOG"; exit 1; }
+  head_ "4 · Connecting to the panel"
+  local body resp; body=$(node_json token "$NTOK" secret "$NSEC")
+  resp=$(node_post /api/node/enroll "$body"); local rc=$?
+  [ $rc = 0 ] || { bad "Panel refused: $(jget "$resp" error 2>/dev/null || echo "$resp")"; exit 1; }
+  ok "Token accepted by the panel (node: $(jget "$resp" node))"
+  local pub; pub=$(jget "$resp" public_key); [ -n "$pub" ] || { bad "Panel did not send its SSH key"; exit 1; }
+  mkdir -p /root/.ssh && chmod 700 /root/.ssh; touch /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
+  grep -qF "$pub" /root/.ssh/authorized_keys || printf '%s\n' "$pub" >> /root/.ssh/authorized_keys
+  local prl; prl=$(sshd -T 2>/dev/null | awk '/^permitrootlogin /{print $2}')
+  if [ "$prl" = no ]; then mkdir -p /etc/ssh/sshd_config.d; printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/00-axionhost.conf; systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1; ok "Root login by key enabled (passwords stay off)"; fi
+  ok "Panel SSH key installed"
+  local host="${IP4:-$IP6}"; body=$(node_json token "$NTOK" secret "$NSEC" host "$host" port "$SPORT" engine "$E")
+  resp=$(node_post /api/node/confirm "$body"); rc=$?
+  if [ $rc = 0 ]; then
+    box "This node is connected!" "" "Panel   : $NURL" "Address : $host:$SPORT" "Engine  : $E" "CPU/RAM : $(jget "$resp" cpu) vCPU / $(( $(jget "$resp" ram) / 1073741824 )) GB" "" "Open Admin > Give VPS and pick this node."
+  else bad "$(jget "$resp" error 2>/dev/null || echo "$resp")"; warn "Fix the problem above, then run the same command again (the token stays valid for 24 hours)."; exit 1; fi
+}
+cmd_pick() { banner; head_ "What do you want to install?"
+  printf '    %sA)%s Panel   the website + admin + billing-free VPS control (one per company)\n    %sB)%s Node    a server that runs the VPS, connects to your panel with a token\n\n' "$A" "$N" "$A" "$N"
+  case "$(ask "Which service do you want to install? (A/B)" A)" in b|B|node|Node) cmd_node;; *) cmd_install;; esac; }
 # ---------- commands ----------
 cmd_install() {
   need_root; mkdir -p "$(dirname "$LOG")"; : > "$LOG"; banner
@@ -315,9 +378,9 @@ PY
 cmd_uninstall() { need_root; yesno "Stop & remove the $BRAND services? (data in $DIR is kept)" n || exit 0
   systemctl disable --now $SERVICES 2>/dev/null; rm -f /etc/systemd/system/${SVC}-*.service; systemctl daemon-reload; ok "Services removed. Data kept: panel.db, config.panel.json"; }
 cmd_cloudflare() { need_root; mkdir -p "$(dirname "$LOG")"; PORT=$(cfgget port); PORT=${PORT:-8080}; local b; b=$(cfgget base_url); DOMAIN=${b#https://}; setup_cloudflare; }
-main() { case "${1:-install}" in
-  install) cmd_install;; update) cmd_update;; status) cmd_status;; doctor) cmd_doctor;; show) cmd_show;; uninstall) cmd_uninstall;; cloudflare) cmd_cloudflare;; engine) shift; cmd_engine "$@";;
+main() { case "${1:-pick}" in
+  pick) cmd_pick;; node) shift; cmd_node "$@";; install) cmd_install;; update) cmd_update;; status) cmd_status;; doctor) cmd_doctor;; show) cmd_show;; uninstall) cmd_uninstall;; cloudflare) cmd_cloudflare;; engine) shift; cmd_engine "$@";;
   logs) journalctl -u ${SVC}-web -u ${SVC}-worker -u ${SVC}-panelbot -f -n 40;; restart) systemctl restart $SERVICES && ok "restarted";;
-  *) echo "Usage: $0 [install|update|status|logs|restart|doctor|cloudflare|show|uninstall]";; esac; }
+  *) echo "Usage: $0 [node|install|update|status|logs|restart|doctor|cloudflare|show|uninstall]";; esac; }
 [ "${AXP_SOURCE_ONLY:-0}" = 1 ] || main "$@"
 # end of install-panel.sh

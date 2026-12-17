@@ -42,3 +42,18 @@
 #sv:not([data-tab=overview]) .sgrid{display:block;max-width:900px}#sv:not([data-tab=overview]) .sgrid>div{display:block}
 #sv[data-tab=settings] .sgrid>div>[data-pane~=settings],#sv[data-tab=network] .sgrid>div>[data-pane~=network]{margin-bottom:16px}
 .xt-note{color:#8d867a;font-size:13px}
+
+/* creation progress card */
+.pv-wrap{position:fixed;inset:0;z-index:90;display:grid;place-items:center;background:rgba(0,0,0,.72);backdrop-filter:blur(8px);padding:16px;animation:pvin .25s}
+@keyframes pvin{from{opacity:0}}
+.pv-box{width:min(520px,100%);background:#0a0906;border:1px solid rgba(232,184,74,.28);border-radius:22px;padding:26px;box-shadow:0 30px 120px rgba(232,184,74,.12),0 0 0 1px #000}
+.pv-top{display:flex;justify-content:space-between;gap:12px}.pv-top h2{margin:0;font:600 22px Inter,sans-serif;letter-spacing:-.4px;color:#f3ece0}.pv-top p{margin:4px 0 0;color:#8d867a;font-size:13.5px}
+.pv-x{background:none;border:0;color:#8d867a;font-size:26px;line-height:1;cursor:pointer;height:30px}.pv-x:hover{color:#f3ece0}
+.pv-bar{height:3px;background:#1b1812;border-radius:3px;margin:20px 0 14px;overflow:hidden}.pv-bar i{display:block;height:100%;background:linear-gradient(90deg,#a97c1e,#e8b84a,#f7e2a4);box-shadow:0 0 14px #e8b84a;transition:width .6s}
+.pv-list{list-style:none;margin:0;padding:0}.pv-list li{display:grid;grid-template-columns:26px 1fr auto;gap:14px;align-items:center;padding:11px 0;border-top:1px solid rgba(232,184,74,.08)}.pv-list li:first-child{border-top:0}
+.pv-dot{width:22px;height:22px;border-radius:50%;border:1.5px solid #3a3426;display:grid;place-items:center;font-size:12px;font-weight:700;color:#000}
+.pv-list b{display:block;color:#f3ece0;font-weight:600;font-size:14.5px}.pv-list small{color:#8d867a;font-size:12.5px}.pv-list em{font-style:normal;font-size:11px;font-weight:700;letter-spacing:.8px;color:#6d675c}
+.pv-list li.done .pv-dot{background:linear-gradient(120deg,#f7e2a4,#e8b84a);border:0}.pv-list li.done em{color:#5ee0a0}
+.pv-list li.run .pv-dot{border-color:#e8b84a;box-shadow:0 0 14px rgba(232,184,74,.6);animation:hmpu 1s infinite}.pv-list li.run em{color:#e8b84a}.pv-list li.wait b{color:#8d867a}
+.pv-list li.failed .pv-dot{background:#f87171;border:0}.pv-list li.failed em{color:#f87171}
+.pv-ft{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:#8d867a;font-size:12.5px;min-height:38px}

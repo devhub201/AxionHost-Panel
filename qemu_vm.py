@@ -91,18 +91,20 @@ class QemuMixin:
 
     def provision_qemu(self, s, image):
         import core
+        self.stage(s, 1)
         d = self.qdir(s); key = image if image in IMAGES else DEFAULT_IMAGE; url = IMAGES[key]
         base_dir = d.rsplit("/", 1)[0] + "/_base"; base = "%s/%s.img" % (base_dir, re.sub(r"[^a-z0-9]+", "_", key))
         self.q_stop(s, 9); self.qx("rm", "-rf", d, check=False, timeout=60); self.qx("mkdir", "-p", d, base_dir)
         if self.qx("test", "-s", base, check=False, timeout=10)[0] != 0:
             self.qx("curl", "-fL", "--retry", "3", "-o", base + ".part", url, timeout=3600); self.qx("mv", base + ".part", base)
         self.qx("qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", base, d + "/disk.qcow2", "%dG" % int(s["disk"]))
+        self.stage(s, 2)
         pw = self.dec_pw(s)
         self.qx("tee", d + "/user-data", input=user_data(s["container"], pw), timeout=15)
         self.qx("tee", d + "/meta-data", input="instance-id: %s\nlocal-hostname: %s\n" % (s["container"], s["container"]), timeout=15)
         self.qx("sh", "-c", 'cd "$1" && (genisoimage -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data || xorriso -as mkisofs -quiet -o seed.iso -V cidata -J -r user-data meta-data)', "_", d, timeout=60)
         try:
-            self.q_start(s)
+            self.stage(s, 3); self.q_start(s); self.stage(s, 5)
             if not self.q_wait_ssh(s): raise self.JobErr("VM did not open SSH in time (TCG boots are slow - raise qemu_boot_timeout). Log: %s/console.log" % d)
         except Exception:
             self.qx("sh", "-c", 'mkdir -p /var/log/axionhost; cp "$1/console.log" /var/log/axionhost/last-vm-console.log 2>/dev/null; true', "_", d, check=False, timeout=15)

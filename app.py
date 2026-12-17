@@ -97,6 +97,7 @@ def create_app(cfg=None, http=None):
         d["disk_info"] = core.disk_info(r)
         d["node"] = dict(n) if n else None
         d["direct_ssh"] = bool(n["direct_ssh"]) if n else True
+        d["prov_step"] = r["prov_step"] if r["status"] == "provisioning" else None
         d["ssh"] = ("ssh root@%s -p %s" % (n["host"] or "<node-ip>", r["ssh_port"])) if n and r["ssh_port"] and n["direct_ssh"] else ""
         d["usage"] = dict(cpu_pct=r["cpu_pct"], mem_used=r["mem_used"], at=r["stat_at"]) if r["status"] == "running" and r["stat_at"] else None
         return d
@@ -801,7 +802,7 @@ def create_app(cfg=None, http=None):
     NODE_PUB = ("id", "name", "location", "flag", "host", "lxc_remote", "max_servers", "enabled", "listen", "transport", "ssh_host", "ssh_port", "ssh_user", "direct_ssh",
                 "cpu_total", "ram_total", "disk_total", "disk_free", "load1", "health", "health_note", "seen_at")
     def node_pub(n):
-        d = {k: n[k] for k in NODE_PUB}; d["ssh_pass_set"] = bool(n["ssh_pass_enc"])
+        d = {k: n[k] for k in NODE_PUB}; d["ssh_pass_set"] = bool(n["ssh_pass_enc"]); d.update(key_auth=bool(n["key_auth"]), enroll_state=n["enroll_state"], engine=n["engine"])
         d["servers"] = db.execute("SELECT COUNT(*) FROM servers WHERE node_id=? AND deleted=0", (n["id"],)).fetchone()[0]
         return d
 
@@ -834,7 +835,7 @@ def create_app(cfg=None, http=None):
                 user = str(d["ssh_user"]).strip()
             if not host: return err("Enter the SSH address (host:port, tcp://host:port from Pinggy, or 'ssh user@host -p port')")
             pw = d.get("ssh_pass") or ""
-            if not pw and not (old and old["ssh_pass_enc"]): return err("Enter the SSH password")
+            if not pw and not (old and (old["ssh_pass_enc"] or old["key_auth"])): return err("Enter the SSH password")
             v.update(ssh_host=host, ssh_port=port, ssh_user=user or "root")
             if pw: v["ssh_pass_enc"] = enc(cfg["secret_key"], pw)
             if old and (host, port, v["ssh_user"]) != (old["ssh_host"], old["ssh_port"], old["ssh_user"]): drop_trust(old["id"])
@@ -882,6 +883,71 @@ def create_app(cfg=None, http=None):
                    ("online" if eng else "offline", "" if eng else ("Docker is not installed or not running" if docker_mode else "LXD is not installed or not running"), h["cpu_total"], h["ram_total"], h["disk_total"], h["disk_free"], h["load1"], now(), nid))
         audit(db, current()["id"], "nodes.test", nid, "ok" if eng else "engine missing", ip())
         return ok(report=dict(cpu=h["cpu_total"], ram=h["ram_total"], disk=h["disk_total"], free=h["disk_free"], load=h["load1"], docker=h["docker"], lxd=h["lxd"], engine="docker" if docker_mode else "lxd", engine_ok=eng))
+
+
+    # ---------------- node enrollment (installer on the node <-> panel) ----------------
+    def datadir(): return os.path.dirname(os.path.abspath(cfg["db_path"]))
+
+    @app.post("/api/admin/nodes/enroll", endpoint="a_enroll_node")
+    @A("admin", rate=(10, 60))
+    def a_enroll_node():
+        d = body()
+        try: name, loc, flag = txt(40)(d.get("name") or ""), txt(40)(d.get("location") or ""), txt(4)(d.get("flag") or "")
+        except (ValueError, TypeError) as e: return err(str(e) or "Invalid value")
+        if not name: return err("Give the node a name")
+        eid, secret = "AXN-" + secrets.token_hex(4).upper(), secrets.token_urlsafe(24)
+        nid = db.execute("INSERT INTO nodes(name,location,flag,host,transport,ssh_host,enabled,health,health_note,key_auth,enroll_id,enroll_hash,enroll_expires,enroll_state) VALUES(?,?,?,?,?,?,0,'pending','Waiting for the node installer',1,?,?,?,'waiting')",
+                         (name, loc, flag, "", "ssh", "", eid, sha(secret), now() + 86400)).lastrowid
+        audit(db, current()["id"], "nodes.enroll_start", nid, name, ip())
+        url = (cfg.get("base_url") or request.host_url).rstrip("/")
+        return ok(id=nid, url=url, token=eid, secret=secret, expires_in=86400,
+                  command="sudo bash install-panel.sh node --url %s --token %s --secret %s" % (url, eid, secret))
+
+    def node_auth(d):
+        eid, secret = str(d.get("token") or ""), str(d.get("secret") or "")
+        n = db.execute("SELECT * FROM nodes WHERE enroll_id=? AND enroll_id!=''", (eid,)).fetchone() if eid else None
+        if not n or not n["enroll_hash"] or not secrets.compare_digest(n["enroll_hash"], sha(secret)): return None, err("Wrong token or secret", 403)
+        if n["enroll_expires"] < now(): return None, err("This token expired. Create a new one in Admin > Nodes.", 403)
+        return n, None
+
+    @app.post("/api/node/enroll", endpoint="n_enroll")
+    @api(auth=False, rate=(20, 600))
+    def n_enroll():
+        n, e = node_auth(body())
+        if e: return e
+        try: k = nodemod.panel_key(datadir())[1]
+        except Exception as x: return err(str(x), 500)
+        db.execute("UPDATE nodes SET enroll_state='key-sent' WHERE id=?", (n["id"],))
+        return ok(node=n["name"], public_key=k, user="root")
+
+    @app.post("/api/node/confirm", endpoint="n_confirm")
+    @api(auth=False, rate=(20, 600))
+    def n_confirm():
+        d = body(); n, e = node_auth(d)
+        if e: return e
+        host = str(d.get("host") or "").strip() or ip()
+        try: port = int(d.get("port") or 22)
+        except (TypeError, ValueError): return err("Bad SSH port")
+        if not nodemod.HOST_RE.match(host) or not 1 <= port <= 65535: return err("Bad node address")
+        eng = str(d.get("engine") or "")
+        if eng not in ("docker", "lxd", "lxc", "qemu"): return err("Unknown engine")
+        n = dict(n); n.update(ssh_host=host, ssh_port=port, ssh_user="root", key_auth=1)
+        try: rc, out = nodemod.SSHNode(n, "", datadir()).run(["sh", "-s"], nodemod.health_script(cfg.get("lxc_bin") if eng == "lxc" else None), 50)
+        except Exception as x: rc, out = 1, str(x)
+        if rc != 0:
+            db.execute("UPDATE nodes SET health_note=?,enroll_state='unreachable' WHERE id=?", ("Panel could not reach the node over SSH: " + out[-160:], n["id"]))
+            return err("The panel could not connect to %s:%d over SSH (%s). Open that TCP port to the panel's IP and run the installer again." % (host, port, out[-120:] or "no answer"), 502)
+        h = nodemod.parse_health(out); engine_ok = dict(docker=h["docker"], lxd=h["lxd"], lxc=h["lxd"], qemu=h["qemu"])[eng]
+        db.execute("UPDATE nodes SET host=?,ssh_host=?,ssh_port=?,ssh_user='root',transport='ssh',key_auth=1,enabled=?,health=?,health_note=?,cpu_total=?,ram_total=?,disk_total=?,disk_free=?,load1=?,seen_at=?,engine=?,enroll_id='',enroll_hash='',enroll_state='connected' WHERE id=?",
+                   (n["host"] or host, host, port, 1 if engine_ok else 0, "online" if engine_ok else "offline", "" if engine_ok else "%s is not ready on the node" % eng, h["cpu_total"], h["ram_total"], h["disk_total"], h["disk_free"], h["load1"], now(), eng, n["id"]))
+        audit(db, None, "nodes.enrolled", n["id"], "%s %s:%d %s" % (n["name"], host, port, eng), ip())
+        return ok(node=n["name"], cpu=h["cpu_total"], ram=h["ram_total"], engine_ready=engine_ok)
+
+    @app.get("/api/admin/nodes/<int:nid>/enroll_state", endpoint="a_enroll_state")
+    @A("admin")
+    def a_enroll_state(nid):
+        n = db.execute("SELECT enroll_state,health,health_note,host,engine FROM nodes WHERE id=?", (nid,)).fetchone()
+        return ok(state=n["enroll_state"], health=n["health"], note=n["health_note"], host=n["host"], engine=n["engine"]) if n else err("Node not found", 404)
 
     @app.post("/api/admin/nodes/<int:nid>/reset_trust", endpoint="a_trust_nodes")
     @A("admin")

@@ -62,15 +62,37 @@ function nodeForm(old, reload) {
     };
   });
 }
+
+// "Connect a node": the panel makes the token, secret and URL; the installer on the node (option B) uses them to join.
+function connectNode(reload) {
+  modal(`<h3>Connect a node</h3><p class="sub">Run the AxionHost installer on the server that will host VPS and choose <b>B · Node</b>. The panel generates everything it needs here.</p>
+    <label class="f">Node name</label><input class="i" id="cn" maxlength="40" placeholder="Mumbai 1"><div class="grid g2"><div><label class="f">Location</label><input class="i" id="cl" maxlength="40" placeholder="India"></div><div><label class="f">Flag code</label><input class="i" id="cf" maxlength="4" placeholder="IN"></div></div>
+    <div class="msg" id="cm"></div><div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn" data-close>Cancel</button><button class="btn w" id="cg">Generate</button></div>`, m => {
+    $("#cg", m).onclick = async e => {
+      e.target.disabled = true; const x = await api("POST", "/api/admin/nodes/enroll", { name: $("#cn", m).value, location: $("#cl", m).value, flag: $("#cf", m).value });
+      if (!x.ok) { e.target.disabled = false; $("#cm", m).textContent = x.error; return; }
+      const row = (l, v) => `<label class="f">${l}</label><div style="display:flex;gap:8px;align-items:center"><input class="i" readonly value="${esc(v)}" style="font-family:monospace;flex:1;min-width:0"><button class="btn sm" data-c="${esc(v)}">Copy</button></div>`;
+      m.innerHTML = `<h3>Node created</h3><p class="sub">The secret is shown only now. The token works once and expires in 24 hours.</p>
+        ${row("Panel URL", x.url)}${row("Node token", x.token)}${row("Node secret", x.secret)}${row("Or run this on the node (one line)", x.command)}
+        <div class="sub" id="cs" style="margin-top:14px">Waiting for the node to connect…</div><div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" data-close>Close</button></div>`;
+      $$("[data-close]", m).forEach(b => b.onclick = closeModal);
+      $$("[data-c]", m).forEach(b => b.onclick = () => navigator.clipboard && navigator.clipboard.writeText(b.dataset.c).then(() => toast("Copied")));
+      const L = { waiting: "Waiting for the node to connect…", "key-sent": "Node found. Checking the SSH connection…", unreachable: "The node answered, but the panel cannot reach its SSH port. Open that port to the panel and run the installer again.", connected: "Connected ✔ The node is online." };
+      const t = setInterval(async () => { if ($("#ov").hidden) return clearInterval(t); const s = await api("GET", `/api/admin/nodes/${x.id}/enroll_state`); if (!s.ok) return;
+        const el = $("#cs", m); el.textContent = L[s.state] || s.state; el.className = s.state === "connected" ? "msg ok" : s.state === "unreachable" ? "msg" : "sub"; if (s.state === "connected") { clearInterval(t); toast("Node connected"); setTimeout(reload, 1200); } }, 3000);
+    };
+  });
+}
 S.nodes = async () => {
   A.cur("nodes"); const r = await api("GET", "/api/admin/nodes"); if (!r.ok) { pane.innerHTML = '<div class="card">' + esc(r.error) + "</div>"; return; }
-  pane.innerHTML = hdr("Nodes", "Where VPS run. Add any SSH machine (or a Pinggy tunnel) with a password.", canW ? '<button class="btn w sm" id="new">+ Add node</button>' : "") +
+  pane.innerHTML = hdr("Nodes", "Where VPS run. Add any SSH machine (or a Pinggy tunnel) with a password.", canW ? '<button class="btn w sm" id="conn">Connect a node</button> <button class="btn sm" id="new">+ Add by password</button>' : "") +
     tbl(["ID", "Node", "Connection", "Resources", "Servers", "Status", ""], r.rows.map(n => `<tr><td>${n.id}</td><td><b>${esc((n.flag || "") + " " + n.name)}</b><div class="sub">${esc(n.location || "")}</div></td>
       <td>${n.transport === "ssh" ? `<code>${esc(n.ssh_user)}@${esc(n.ssh_host)}:${n.ssh_port}</code>` : "this machine"}</td><td class="sub">${n.cpu_total || "?"} vCPU<br>${gb(n.ram_total)} RAM<br>${gb(n.disk_free)} free</td>
       <td>${n.servers}/${n.max_servers}</td><td>${hp(n.health)}${n.health_note ? `<div class="sub" title="${esc(n.health_note)}">${esc(n.health_note.slice(0, 40))}</div>` : ""}${n.enabled ? "" : '<div class="sub">disabled</div>'}</td>
       <td style="white-space:nowrap;text-align:right">${canW ? `<button class="btn sm" data-t="${n.id}">Test</button> <button class="btn sm" data-e="${n.id}">Edit</button>${n.transport === "ssh" ? ` <button class="btn sm" data-r="${n.id}" title="Forget the saved host key">Reset trust</button>` : ""} <button class="btn sm red" data-d="${n.id}">✕</button>` : ""}</td></tr>`));
   if (!canW) return;
   $("#new").onclick = () => nodeForm(null, S.nodes);
+  $("#conn").onclick = () => connectNode(S.nodes);
   $$("[data-e]", pane).forEach(b => b.onclick = () => nodeForm(r.rows.find(x => x.id == b.dataset.e), S.nodes));
   $$("[data-t]", pane).forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = "…"; const x = await api("POST", `/api/admin/nodes/${b.dataset.t}/test`); toast(x.ok ? (x.report.engine_ok ? "Node online" : "Connected, but " + x.report.engine + " is missing") : x.error, !x.ok || !x.report.engine_ok); S.nodes(); });
   $$("[data-r]", pane).forEach(b => b.onclick = async () => { if (!confirm("Forget the saved SSH host key? Only do this if the server was reinstalled or the Pinggy address changed.")) return; const x = await api("POST", `/api/admin/nodes/${b.dataset.r}/reset_trust`); toast(x.ok ? "Trust reset – test the node again" : x.error, !x.ok); });

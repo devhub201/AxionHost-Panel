@@ -107,6 +107,10 @@ def container_ip(n):
     return ""
 
 
+NESTING_CONF = "/usr/share/lxc/config/nesting.conf"
+CHAR_DEVS = {"/dev/kvm": "10:232", "/dev/net/tun": "10:200", "/dev/vhost-net": "10:238"}   # the only devices a VPS may be given
+
+
 # ---------------------------------------------------------------- config file block
 def write_block(n, st):
     path = cfg_path(n)
@@ -119,6 +123,11 @@ def write_block(n, st):
         lines += ["lxc.cgroup2.memory.max = %d" % lim["memory"], "lxc.cgroup2.memory.swap.max = 0"]
     if lim.get("cpu"):
         lines += ["lxc.cgroup2.cpu.max = %d 100000" % (int(lim["cpu"]) * 100000)]
+    if st.get("nesting") and os.path.exists(NESTING_CONF):
+        lines.append("lxc.include = " + NESTING_CONF)                                # containers (and docker) inside this container
+    for dev in st.get("chardevs", []):
+        if dev in CHAR_DEVS:
+            lines += ["lxc.cgroup2.devices.allow = c %s rwm" % CHAR_DEVS[dev], "lxc.mount.entry = %s %s none bind,create=file 0 0" % (dev, dev[1:])]
     lines.append(END)
     with open(path, "w") as f:
         f.write(text.rstrip("\n") + "\n" + "\n".join(lines) + "\n")
@@ -276,8 +285,10 @@ def cmd_config(a):
             st["limits"]["memory"] = parse_size(val)
         elif key == "limits.cpu":
             st["limits"]["cpu"] = max(1, int(val))
-        elif key.startswith("security."):
-            return                                                                      # accepted, nothing to do on plain LXC
+        elif key == "security.nesting":
+            st["nesting"] = str(val).lower() in ("true", "1", "yes"); save_state(n, st); write_block(n, st); return
+        elif key.startswith("security.") or key == "limits.memory.swap":
+            return                                                                      # accepted, nothing to do on plain LXC (swap is already off)
         else:
             raise Fail("unsupported setting %s" % key)
         save_state(n, st); write_block(n, st); return
@@ -289,6 +300,14 @@ def cmd_config(a):
             if not m:
                 raise Fail("bad root size")
             st["disk_gb"] = int(m.group(1)); save_state(n, st); return
+        if verb == "add" and len(a) >= 7 and a[4] == "unix-char":
+            props = dict(x.split("=", 1) for x in a[5:] if "=" in x)
+            src = props.get("source", "")
+            if src not in CHAR_DEVS or props.get("path") != src:
+                raise Fail("device not allowed")
+            st.setdefault("chardevs", [])
+            if src not in st["chardevs"]: st["chardevs"].append(src)
+            save_state(n, st); write_block(n, st); return
         if verb == "add" and len(a) >= 7 and a[4] == "proxy":
             dev = a[3]
             if not DEV_RE.match(dev):

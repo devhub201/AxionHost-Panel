@@ -49,11 +49,30 @@ def parse_target(text):
     return host, port, user
 
 
+def panel_key(datadir):
+    """The panel's own SSH key for enrolled nodes. Created on first use; returns (private key path, public key text)."""
+    d = os.path.join(datadir, "ssh"); os.makedirs(d, mode=0o700, exist_ok=True); k = os.path.join(d, "panel_ed25519")
+    if not os.path.exists(k):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization as ser
+        key = Ed25519PrivateKey.generate()
+        fd = os.open(k, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f: f.write(key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH, ser.NoEncryption()))
+        pub = key.public_key().public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH).decode() + " axionhost-panel"
+        open(k + ".pub", "w").write(pub + "\n")
+    os.chmod(k, 0o600)
+    return k, open(k + ".pub").read().strip()
+
+
 class SSHNode:
     def __init__(self, node, password, datadir):
         self.id, self.host, self.port, self.user = node["id"], node["ssh_host"], int(node["ssh_port"] or 22), node["ssh_user"] or "root"
         if not HOST_RE.match(self.host or "") or not USER_RE.match(self.user): raise ValueError("bad ssh settings")
         self.password = password or ""
+        self.key = None
+        try:
+            if node["key_auth"]: self.key = panel_key(datadir)[0]
+        except (KeyError, IndexError): pass
         self.dir = os.path.join(datadir, "ssh"); os.makedirs(self.dir, mode=0o700, exist_ok=True)
         self.known = os.path.join(self.dir, "known_hosts_%d" % self.id)
         self.ctl = self._ctl_dir()
@@ -75,7 +94,8 @@ class SSHNode:
 
     def base(self, tty=False):
         a = ["ssh", "-p", str(self.port), "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + self.known,
-             "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1",
+             *(["-i", self.key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey"] if self.key else
+               ["-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1"]),
              "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "-o", "LogLevel=ERROR",
              "-o", "ControlMaster=auto", "-o", "ControlPath=" + os.path.join(self.ctl, "%C"), "-o", "ControlPersist=120"]
         if tty: a.append("-tt")

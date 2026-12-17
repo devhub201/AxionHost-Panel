@@ -113,7 +113,7 @@ inits = [c for c in calls if c[0][1] == "init"]; check("lxc init called with ima
 check("limits set", any(c[0][1:4] == ["config", "set", s["container"]] and c[0][4] == "limits.memory" and c[0][5] == "13312MB" for c in calls))
 check("password via stdin not argv", any(c[1] and c[1].startswith("root:") for c in calls) and not any("root:" in " ".join(c[0]) for c in calls))
 check("ssh proxy device", any(c[0][1:4] == ["config", "device", "add"] and ("listen=tcp:0.0.0.0:%d" % s["ssh_port"]) in c[0] for c in calls))
-check("no shell / all lxc", all(c[0][0] == "lxc" for c in calls))
+check("no shell / all lxc", all(c[0][0] == "lxc" or "/dev/kvm" in " ".join(c[0]) for c in calls))
 check("notify queued", db.execute("SELECT COUNT(*) FROM notify WHERE kind='deploy_ok'").fetchone()[0] == 1)
 st, j = u1.j("post", "/api/servers/%d/credentials" % sid, dict(password="wrong")); check("creds need pw", st == 403)
 st, j = u1.j("post", "/api/servers/%d/credentials" % sid, dict(password="longenough1")); check("creds ok", st == 200 and len(j["password"]) == 18 and "-p %d" % s["ssh_port"] in j["ssh"], j)
