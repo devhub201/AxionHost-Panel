@@ -378,9 +378,25 @@ PY
 cmd_uninstall() { need_root; yesno "Stop & remove the $BRAND services? (data in $DIR is kept)" n || exit 0
   systemctl disable --now $SERVICES 2>/dev/null; rm -f /etc/systemd/system/${SVC}-*.service; systemctl daemon-reload; ok "Services removed. Data kept: panel.db, config.panel.json"; }
 cmd_cloudflare() { need_root; mkdir -p "$(dirname "$LOG")"; PORT=$(cfgget port); PORT=${PORT:-8080}; local b; b=$(cfgget base_url); DOMAIN=${b#https://}; setup_cloudflare; }
+cmd_owner() { need_root; "$VENV/bin/python" - "${1:-}" <<PY
+import sys,json,sqlite3,os
+os.chdir("$DIR")
+cfg=json.load(open("$CFG")); db=sqlite3.connect(cfg.get("db_path","panel.db")); a=sys.argv[1].strip()
+rows=db.execute("select id,username,email,discord_id,role from users order by id").fetchall()
+if not a:
+    print("  ID  ROLE      USERNAME / EMAIL / DISCORD-ID")
+    for r in rows: print("  %-3s %-9s %s | %s | %s"%(r[0],r[4],r[1],r[2] or "-",r[3] or "-"))
+    if not rows: print("  (no users yet - log in once first)")
+    print("\n  Promote:  sudo bash install-panel.sh owner <ID | email | username | discord-id>"); sys.exit(0)
+m=[r for r in rows if a in (str(r[0]),r[1],r[2],r[3])]
+if len(m)!=1: print("  ERROR: %d users match '%s' - run without argument to list them"%(len(m),a)); sys.exit(1)
+db.execute("update users set role='owner' where id=?",(m[0][0],)); db.commit()
+print("  OK: %s (#%s) is now owner. Reload the page (Admin shows in the left rail)."%(m[0][1],m[0][0]))
+PY
+}
 main() { case "${1:-pick}" in
-  pick) cmd_pick;; node) shift; cmd_node "$@";; install) cmd_install;; update) cmd_update;; status) cmd_status;; doctor) cmd_doctor;; show) cmd_show;; uninstall) cmd_uninstall;; cloudflare) cmd_cloudflare;; engine) shift; cmd_engine "$@";;
+  pick) cmd_pick;; node) shift; cmd_node "$@";; install) cmd_install;; update) cmd_update;; status) cmd_status;; doctor) cmd_doctor;; show) cmd_show;; owner) shift; cmd_owner "$@";; uninstall) cmd_uninstall;; cloudflare) cmd_cloudflare;; engine) shift; cmd_engine "$@";;
   logs) journalctl -u ${SVC}-web -u ${SVC}-worker -u ${SVC}-panelbot -f -n 40;; restart) systemctl restart $SERVICES && ok "restarted";;
-  *) echo "Usage: $0 [node|install|update|status|logs|restart|doctor|cloudflare|show|uninstall]";; esac; }
+  *) echo "Usage: $0 [node|install|update|status|logs|restart|doctor|cloudflare|show|owner|uninstall]";; esac; }
 [ "${AXP_SOURCE_ONLY:-0}" = 1 ] || main "$@"
 # end of install-panel.sh
