@@ -27,7 +27,7 @@
 .hm-feed{position:relative;padding-left:20px}.hm-feed:before{content:"";position:absolute;left:3px;top:8px;bottom:8px;width:1px;background:linear-gradient(#e8b84a,transparent)}
 .hm-ev{position:relative;padding:9px 0;color:#cfc7b8;font-size:14px}.hm-ev:before{content:"";position:absolute;left:-20px;top:16px;width:7px;height:7px;border-radius:50%;background:#000;border:1.5px solid #e8b84a}.hm-ev small{display:block;color:#8d867a;font-size:12px}.hm-ev b{color:#f3ece0;font-weight:600}
 .hm-ex{display:flex;align-items:center;gap:14px;padding:12px 0;border-top:1px solid rgba(232,184,74,.1)}.hm-ex:first-child{border-top:0}.hm-ex b{display:block;color:#f3ece0}.hm-ex span{color:#8d867a;font-size:12.5px}.hm-ex em{font-style:normal;color:#e8b84a;font-weight:600;font-size:13px}.hm-ex em.low{color:#f87171}
-@media(max-width:900px){.hm-hero{grid-template-columns:1fr;gap:18px}.hm-pulse{height:150px}.hm-two{grid-template-columns:1fr;gap:30px}
+@media(max-width:1180px){.hm-hero{grid-template-columns:1fr;gap:18px}.hm-pulse{height:150px}.hm-two{grid-template-columns:1fr;gap:30px}
  .hm-row{grid-template-columns:14px 1fr;gap:10px 14px;padding:18px 2px}.hm-mt,.hm-spk{display:none}.hm-ad{grid-column:2}.hm-acts{opacity:1;transform:none;grid-column:2}.hm-stat b{font-size:30px}}
 
 /* VPS page tabs */
@@ -57,3 +57,11 @@
 .pv-list li.run .pv-dot{border-color:#e8b84a;box-shadow:0 0 14px rgba(232,184,74,.6);animation:hmpu 1s infinite}.pv-list li.run em{color:#e8b84a}.pv-list li.wait b{color:#8d867a}
 .pv-list li.failed .pv-dot{background:#f87171;border:0}.pv-list li.failed em{color:#f87171}
 .pv-ft{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:#8d867a;font-size:12.5px;min-height:38px}
+
+/* mobile: admin tables scroll inside their box instead of stretching the page */
+.adm>*,#pane{min-width:0}
+#pane .tw{max-width:100
+/* mobile: admin tables scroll inside their box instead of stretching the page */
+.adm>*,#pane{min-width:0}
+#pane .tw{max-width:100%;overflow-x:auto}
+@media(max-width:860px){.adm{grid-template-columns:minmax(0,1fr)}}
