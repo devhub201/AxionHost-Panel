@@ -7,7 +7,7 @@ def ck(n, c, x=""):
     global P, F
     if c: P += 1
     else: F += 1; print("FAIL", n, x)
-d = tempfile.mkdtemp(); cfg = core.load_config(os.path.join(d, "n.json")); cfg.update(db_path=os.path.join(d, "p.db"), backend="qemu", secret_key="k" * 32, qemu_boot_timeout=20)
+d = tempfile.mkdtemp(); cfg = core.load_config(os.path.join(d, "n.json")); cfg.update(db_path=os.path.join(d, "p.db"), backend="qemu", secret_key="k" * 32, qemu_boot_timeout=20, qemu_require_kvm=False)
 LOG = []; STATE = {"up": False, "kvm": False}
 def run(args, input=None, timeout=300):
     LOG.append((list(args), input)); a = args[0]
@@ -28,14 +28,20 @@ w.provision_qemu(s, "ubuntu:22.04")
 cmds = [" ".join(map(str, c[0])) for c in LOG]
 q = next(c for c in LOG if c[0][0] == "qemu-system-x86_64")[0]
 ck("tcg when no kvm", "-accel" in q and q[q.index("-accel") + 1].startswith("tcg"))
-ck("ram/cpu", "-m" in q and q[q.index("-m") + 1] == "4096M" and q[q.index("-smp") + 1] == "2")
+ck("ram/cpu", "-m" in q and q[q.index("-m") + 1] == "4096M" and q[q.index("-smp") + 1].startswith("2,"))
 ck("ssh hostfwd", any("hostfwd=tcp::23001-:22" in x for x in q))
 db.execute("UPDATE nodes SET listen='[::]'"); q6 = w.q_hostfwds(s); ck("ipv6 listen -> all-ipv4 rule", q6 == "hostfwd=tcp::23001-:22", q6)
 ck("qcow2 disk size", any(c[:2] == ["qemu-img", "create"] and "20G" in c for c, _ in LOG))
 ck("image downloaded", any(c[0] == "curl" and "jammy" in " ".join(c) for c, _ in LOG))
 ck("password has no quote", "pw'x" not in next(i for c, i in LOG if c[0] == "tee" and i and "chpasswd" in i) and "pwx" in next(i for c, i in LOG if c[0] == "tee" and i and "chpasswd" in i))
 ck("no shell interpolation of name", all("axp-7-abc123" not in c[2] for c, _ in LOG if c[0] == "sh" and len(c) > 2 and c[1] == "-c"))
+STATE["kvm"] = False; w.cfg["qemu_require_kvm"] = True; w.q_stop(s)
+try: w.q_start(s); ck("refuses emulation by default", False)
+except Exception as e: ck("refuses emulation by default", "no usable /dev/kvm" in str(e), e)
+w.cfg["qemu_require_kvm"] = False
 STATE["kvm"] = True; w.q_stop(s); LOG.clear(); w.q_start(s); q = LOG[-1][0]
+ck("iothread + virtio-blk tuned", "iothread,id=io0" in q and any("virtio-blk-pci" in x and "iothread=io0" in x for x in q) and any("cache=none" in x for x in q))
+ck("balloon + sockets/cores smp", any("virtio-balloon-pci" in x for x in q) and "2,sockets=1,cores=2,threads=1" in q)
 ck("kvm when available", q[q.index("-accel") + 1] == "kvm" and q[q.index("-cpu") + 1] == "host")
 ck("stop powers down", STATE["up"] is True)
 w.q_stop(s); ck("graceful stop", STATE["up"] is False)

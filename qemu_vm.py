@@ -48,7 +48,10 @@ class QemuMixin:
 
     def q_accel(self):
         rc, _ = self.qx("sh", "-c", "[ -r /dev/kvm ] && [ -w /dev/kvm ]", check=False, timeout=10)
-        return ("kvm", "host") if rc == 0 else ("tcg,thread=multi", "max")
+        if rc == 0: return ("kvm", "host")
+        if self.cfg.get("qemu_require_kvm", True):
+            raise self.JobErr("This node has no usable /dev/kvm, so it cannot run real KVM VPS (the guest would show 'qemu' and be 5-20x slower). Use a host with KVM, or set qemu_require_kvm=false in config.panel.json to allow slow emulation.")
+        return ("tcg,thread=multi", "max")
 
     def q_hostfwds(self, s):
         la = self.listen_addr_q(s)
@@ -66,10 +69,15 @@ class QemuMixin:
         if self.q_running(s): return
         accel, cpu = self.q_accel()
         self.qx("rm", "-f", d + "/qmp.sock", d + "/pid", check=False, timeout=15)
-        self.qx("qemu-system-x86_64", "-name", s["container"], "-machine", "q35", "-accel", accel, "-cpu", cpu,
-                "-smp", int(s["cpu"]), "-m", "%dM" % (int(s["ram"]) * 1024),
-                "-drive", "file=%s/disk.qcow2,if=virtio,format=qcow2" % d, "-drive", "file=%s/seed.iso,if=virtio,media=cdrom,readonly=on" % d,
-                "-netdev", "user,id=n0," + self.q_hostfwds(s), "-device", "virtio-net-pci,netdev=n0", "-device", "virtio-rng-pci",
+        n = int(s["cpu"]); mem = int(s["ram"]) * 1024
+        self.qx("qemu-system-x86_64", "-name", s["container"], "-machine", "q35,usb=off,vmport=off,dump-guest-core=off,hpet=off", "-accel", accel, "-cpu", cpu,
+                "-smp", "%d,sockets=1,cores=%d,threads=1" % (n, n), "-m", "%dM" % mem,
+                "-object", "iothread,id=io0",
+                "-drive", "file=%s/disk.qcow2,if=none,id=d0,format=qcow2,cache=none,aio=threads,discard=unmap,detect-zeroes=unmap" % d,
+                "-device", "virtio-blk-pci,drive=d0,iothread=io0,num-queues=%d,bootindex=1" % min(n, 4),
+                "-drive", "file=%s/seed.iso,if=none,id=c0,media=cdrom,readonly=on" % d, "-device", "virtio-blk-pci,drive=c0",
+                "-netdev", "user,id=n0," + self.q_hostfwds(s), "-device", "virtio-net-pci,netdev=n0,mq=off", "-device", "virtio-rng-pci",
+                "-device", "virtio-balloon-pci,free-page-reporting=on", "-global", "kvm-pit.lost_tick_policy=discard", "-rtc", "base=utc,driftfix=slew",
                 "-display", "none", "-serial", "file:%s/console.log" % d, "-qmp", "unix:%s/qmp.sock,server,nowait" % d,
                 "-pidfile", d + "/pid", "-daemonize", timeout=60)
 
@@ -97,7 +105,7 @@ class QemuMixin:
         self.q_stop(s, 9); self.qx("rm", "-rf", d, check=False, timeout=60); self.qx("mkdir", "-p", d, base_dir)
         if self.qx("test", "-s", base, check=False, timeout=10)[0] != 0:
             self.qx("curl", "-fL", "--retry", "3", "-o", base + ".part", url, timeout=3600); self.qx("mv", base + ".part", base)
-        self.qx("qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", base, d + "/disk.qcow2", "%dG" % int(s["disk"]))
+        self.qx("qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-o", "cluster_size=65536,lazy_refcounts=on,preallocation=metadata", "-b", base, d + "/disk.qcow2", "%dG" % int(s["disk"]))
         self.stage(s, 2)
         pw = self.dec_pw(s)
         self.qx("tee", d + "/user-data", input=user_data(s["container"], pw), timeout=15)

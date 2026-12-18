@@ -1,6 +1,6 @@
 """AxionHost Panel — business operations shared by the web app and the Discord bot.
 Every function takes a db connection and raises OpError(msg, http_code) on user-facing failure."""
-import json, re, secrets, time
+import json, re, secrets, time, ipaddress
 import core
 from core import now, tx, add_bolts, audit, geti, Insufficient, NAME_RE
 
@@ -401,16 +401,98 @@ def ticket_thread(db, tid):
     return [dict(id=m["id"], staff=bool(m["staff"]), body=m["body"], at=m["created"], who=m["username"] or "user") for m in db.execute("SELECT m.*,u.username FROM ticket_msgs m LEFT JOIN users u ON u.id=m.user_id WHERE m.ticket_id=? ORDER BY m.id", (tid,))]
 
 
-def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, days=0, ip=""):
+def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, days=0, ip="", public_ip=""):
     """Admin panel: give a VPS to an existing user (id, email or username). Never charges anything. days = how long it runs (0 = billing_days)."""
     ref = str(user_ref or "").strip()
     u = (db.execute("SELECT * FROM users WHERE id=?", (int(ref),)).fetchone() if ref.isdigit() else None) or \
         db.execute("SELECT * FROM users WHERE lower(email)=lower(?) OR lower(username)=lower(?)", (ref, ref)).fetchone()
     if not u: raise OpError("No user with that id, email or username", 404)
     if u["banned"] if "banned" in u.keys() else False: raise OpError("That user is banned")
+    want = str(public_ip or "").strip()
+    if want and want != "auto":
+        r = db.execute("SELECT * FROM ips WHERE id=? AND state='ok'", (int(want) if want.isdigit() else 0,)).fetchone()
+        if not r: raise OpError("That IP does not exist", 404)
+        if r["server_id"]: raise OpError("That IP is already assigned")
+        node_id = r["node_id"]                                  # an IP lives on one node, so the VPS goes there
+    elif want == "auto":
+        if str(node_id or "auto") == "auto": node_id = pick_node(db, cfg)
+        if not db.execute("SELECT 1 FROM ips WHERE node_id=? AND server_id IS NULL AND state='ok'", (int(node_id),)).fetchone(): raise OpError("No free IP on that node. Add IPs in Nodes -> IPs.")
     sid = deploy(db, cfg, dict(u), plan_key, node_id or "auto", image_key, name, ip, staff=True)
+    if want:
+        try: ip_assign(db, actor, int(want) if want.isdigit() else 0, sid, ip, auto=(want == "auto"))
+        except OpError as e: audit(db, actor, "admin.ip.assign_failed", sid, e.msg, ip)
     if days:
         if not 1 <= int(days) <= 3650: raise OpError("Days must be 1-3650")
         db.execute("UPDATE servers SET expires_at=? WHERE id=?", (now() + int(days) * 86400, sid))
     audit(db, actor, "admin.vps.give", sid, "to user %s" % u["id"], ip)
     return sid
+
+
+# ---------- public IP pool (per node) ----------
+def ip_parse(spec):
+    """'203.0.113.10', '203.0.113.10-20', '203.0.113.10-203.0.113.30' or '203.0.113.0/28' -> list of IPv4 strings (max 256)."""
+    spec = (spec or "").strip().replace(" ", "")
+    try:
+        if "/" in spec:
+            net = ipaddress.ip_network(spec, strict=False)
+            if net.version != 4: raise ValueError
+            if net.prefixlen < 24: raise OpError("Add at most 256 IPs at a time (use /24 or smaller)")
+            hosts = [str(h) for h in (net.hosts() if net.prefixlen < 31 else net)]
+        elif "-" in spec:
+            a, b = spec.split("-", 1); start = ipaddress.IPv4Address(a)
+            end = ipaddress.IPv4Address(b) if "." in b else ipaddress.IPv4Address(".".join(a.split(".")[:3] + [b]))
+            if int(end) < int(start): raise ValueError
+            if int(end) - int(start) >= 256: raise OpError("Add at most 256 IPs at a time")
+            hosts = [str(ipaddress.IPv4Address(i)) for i in range(int(start), int(end) + 1)]
+        else: hosts = [str(ipaddress.IPv4Address(spec))]
+    except OpError: raise
+    except (ValueError, ipaddress.AddressValueError): raise OpError("Enter an IPv4 like 203.0.113.10, a range 203.0.113.10-20, or a block 203.0.113.0/28")
+    bad = [h for h in hosts if (lambda a: a.is_loopback or a.is_multicast or a.is_link_local or a.is_unspecified or a.is_reserved)(ipaddress.IPv4Address(h))]
+    if bad: raise OpError("%s is not a usable address" % bad[0])
+    return hosts
+
+def ip_add(db, actor, node_id, spec, note="", ip=""):
+    node = db.execute("SELECT id FROM nodes WHERE id=?", (int(node_id or 0),)).fetchone()
+    if not node: raise OpError("Pick a node", 404)
+    hosts = ip_parse(spec); added = 0; skipped = []
+    with tx(db):
+        for h in hosts:
+            if db.execute("SELECT 1 FROM ips WHERE ip=?", (h,)).fetchone(): skipped.append(h); continue
+            db.execute("INSERT INTO ips(node_id,ip,note,created) VALUES(?,?,?,?)", (node["id"], h, (note or "")[:80], now())); added += 1
+        audit(db, actor, "admin.ip.add", node["id"], "%s (%d)" % (spec, added), ip)
+    if not added: raise OpError("Already in the pool: %s" % ", ".join(skipped[:3]))
+    return dict(added=added, skipped=len(skipped))
+
+def ip_list(db, node_id=None):
+    q = "SELECT i.*,s.name sname,s.container,u.username owner FROM ips i LEFT JOIN servers s ON s.id=i.server_id LEFT JOIN users u ON u.id=s.user_id WHERE i.state='ok'"
+    a = ()
+    if node_id: q += " AND i.node_id=?"; a = (int(node_id),)
+    return [dict(id=r["id"], node_id=r["node_id"], ip=r["ip"], server_id=r["server_id"], server=r["sname"], owner=r["owner"], note=r["note"]) for r in db.execute(q + " ORDER BY i.node_id, i.id", a)]
+
+def ip_assign(db, actor, ip_id, server_id, ip="", auto=False):
+    with tx(db):
+        s = db.execute("SELECT * FROM servers WHERE id=? AND deleted=0", (int(server_id or 0),)).fetchone()
+        if not s: raise OpError("Server not found", 404)
+        if db.execute("SELECT 1 FROM ips WHERE server_id=? AND state='ok'", (s["id"],)).fetchone(): raise OpError("That VPS already has an IP. Unassign it first.")
+        if auto: r = db.execute("SELECT * FROM ips WHERE node_id=? AND server_id IS NULL AND state='ok' ORDER BY id LIMIT 1", (s["node_id"],)).fetchone()
+        else: r = db.execute("SELECT * FROM ips WHERE id=? AND state='ok'", (int(ip_id or 0),)).fetchone()
+        if not r: raise OpError("No free IP found" if auto else "IP not found", 404)
+        if r["node_id"] != s["node_id"]: raise OpError("That IP belongs to a different node than the VPS")
+        if db.execute("UPDATE ips SET server_id=? WHERE id=? AND server_id IS NULL", (s["id"], r["id"])).rowcount != 1: raise OpError("That IP was just taken")
+        audit(db, actor, "admin.ip.assign", s["id"], r["ip"], ip)
+    return r["ip"]
+
+def ip_unassign(db, actor, ip_id, ip=""):
+    with tx(db):
+        r = db.execute("SELECT * FROM ips WHERE id=? AND state='ok'", (int(ip_id or 0),)).fetchone()
+        if not r: raise OpError("IP not found", 404)
+        db.execute("UPDATE ips SET server_id=NULL WHERE id=?", (r["id"],)); audit(db, actor, "admin.ip.unassign", r["server_id"], r["ip"], ip)
+
+def ip_remove(db, actor, ip_id, ip=""):
+    with tx(db):
+        r = db.execute("SELECT * FROM ips WHERE id=? AND state='ok'", (int(ip_id or 0),)).fetchone()
+        if not r: raise OpError("IP not found", 404)
+        if r["server_id"]: raise OpError("Unassign it from the VPS first")
+        if r["bound"]: db.execute("UPDATE ips SET state='deleting' WHERE id=?", (r["id"],))      # the worker removes it from the node, then the row
+        else: db.execute("DELETE FROM ips WHERE id=?", (r["id"],))
+        audit(db, actor, "admin.ip.remove", r["node_id"], r["ip"], ip)

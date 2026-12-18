@@ -83,16 +83,33 @@ function connectNode(reload) {
     };
   });
 }
+// Public IP pool of one node: add IPs / ranges / blocks, give one to a VPS, take it back.
+async function ipPool(n) {
+  const r = await api("GET", "/api/admin/ips?node=" + n.id); if (!r.ok) return toast(r.error, true);
+  modal(`<h3>IPs on ${esc(n.name)}</h3><p class="sub">The IP must already be routed to this machine by your provider. The panel binds it and sends port 22 to the VPS.</p>
+    <div class="row" style="margin:12px 0"><input class="i grow" id="ps" placeholder="203.0.113.10  or  203.0.113.10-20  or  203.0.113.0/28"><button class="btn w sm" id="pa">Add</button></div><div class="msg" id="pm"></div>
+    <div class="tw" style="max-height:320px;overflow:auto"><table><thead><tr><th>IP</th><th>VPS</th><th></th></tr></thead><tbody>${r.rows.map(x => `<tr><td><code>${esc(x.ip)}</code></td>
+      <td>${x.server_id ? `#${x.server_id} ${esc(x.server || "")}<div class="sub">${esc(x.owner || "")}</div>` : '<span class="sub">free</span>'}</td>
+      <td style="white-space:nowrap;text-align:right">${x.server_id ? `<button class="btn sm" data-un="${x.id}">Unassign</button>` : `<button class="btn sm" data-as="${x.id}">Assign</button> <button class="btn sm red" data-rm="${x.id}">Remove</button>`}</td></tr>`).join("") || '<tr><td colspan="3" class="sub">No IPs yet.</td></tr>'}</tbody></table></div>
+    <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" data-close>Close</button></div>`, m => {
+    const msg = (t, good) => { const e = $("#pm", m); e.className = "msg" + (good ? " ok" : ""); e.textContent = t; }, again = () => { closeModal(); ipPool(n); };
+    $("#pa", m).onclick = async () => { const x = await api("POST", "/api/admin/ips", { node: n.id, spec: $("#ps", m).value }); if (!x.ok) return msg(x.error); toast("Added " + x.added + " IP" + (x.added > 1 ? "s" : "")); again(); };
+    $$("[data-rm]", m).forEach(b => b.onclick = async () => { const x = await api("POST", "/api/admin/ips/delete", { id: +b.dataset.rm }); if (!x.ok) return msg(x.error); again(); });
+    $$("[data-un]", m).forEach(b => b.onclick = async () => { const x = await api("POST", "/api/admin/ips/unassign", { id: +b.dataset.un }); if (!x.ok) return msg(x.error); toast("IP is free again"); again(); });
+    $$("[data-as]", m).forEach(b => b.onclick = async () => { const id = prompt("VPS ID to give this IP to (see Admin > VPS):"); if (!id) return; const x = await api("POST", "/api/admin/ips/assign", { id: +b.dataset.as, server: +id }); if (!x.ok) return msg(x.error); toast("Assigned " + x.ip); again(); });
+  });
+}
 S.nodes = async () => {
   A.cur("nodes"); const r = await api("GET", "/api/admin/nodes"); if (!r.ok) { pane.innerHTML = '<div class="card">' + esc(r.error) + "</div>"; return; }
   pane.innerHTML = hdr("Nodes", "Where VPS run. Add any SSH machine (or a Pinggy tunnel) with a password.", canW ? '<button class="btn w sm" id="conn">Connect a node</button> <button class="btn sm" id="new">+ Add by password</button>' : "") +
     tbl(["ID", "Node", "Connection", "Resources", "Servers", "Status", ""], r.rows.map(n => `<tr><td>${n.id}</td><td><b>${esc((n.flag || "") + " " + n.name)}</b><div class="sub">${esc(n.location || "")}</div></td>
       <td>${n.transport === "ssh" ? `<code>${esc(n.ssh_user)}@${esc(n.ssh_host)}:${n.ssh_port}</code>` : "this machine"}</td><td class="sub">${n.cpu_total || "?"} vCPU<br>${gb(n.ram_total)} RAM<br>${gb(n.disk_free)} free</td>
       <td>${n.servers}/${n.max_servers}</td><td>${hp(n.health)}${n.health_note ? `<div class="sub" title="${esc(n.health_note)}">${esc(n.health_note.slice(0, 40))}</div>` : ""}${n.enabled ? "" : '<div class="sub">disabled</div>'}</td>
-      <td style="white-space:nowrap;text-align:right">${canW ? `<button class="btn sm" data-t="${n.id}">Test</button> <button class="btn sm" data-e="${n.id}">Edit</button>${n.transport === "ssh" ? ` <button class="btn sm" data-r="${n.id}" title="Forget the saved host key">Reset trust</button>` : ""} <button class="btn sm red" data-d="${n.id}">✕</button>` : ""}</td></tr>`));
+      <td style="white-space:nowrap;text-align:right">${canW ? `<button class="btn sm" data-t="${n.id}">Test</button> <button class="btn sm" data-ip="${n.id}">IPs</button> <button class="btn sm" data-e="${n.id}">Edit</button>${n.transport === "ssh" ? ` <button class="btn sm" data-r="${n.id}" title="Forget the saved host key">Reset trust</button>` : ""} <button class="btn sm red" data-d="${n.id}">✕</button>` : ""}</td></tr>`));
   if (!canW) return;
   $("#new").onclick = () => nodeForm(null, S.nodes);
   $("#conn").onclick = () => connectNode(S.nodes);
+  $$("[data-ip]", pane).forEach(b => b.onclick = () => ipPool(r.rows.find(x => x.id == b.dataset.ip)));
   $$("[data-e]", pane).forEach(b => b.onclick = () => nodeForm(r.rows.find(x => x.id == b.dataset.e), S.nodes));
   $$("[data-t]", pane).forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = "…"; const x = await api("POST", `/api/admin/nodes/${b.dataset.t}/test`); toast(x.ok ? (x.report.engine_ok ? "Node online" : "Connected, but " + x.report.engine + " is missing") : x.error, !x.ok || !x.report.engine_ok); S.nodes(); });
   $$("[data-r]", pane).forEach(b => b.onclick = async () => { if (!confirm("Forget the saved SSH host key? Only do this if the server was reinstalled or the Pinggy address changed.")) return; const x = await api("POST", `/api/admin/nodes/${b.dataset.r}/reset_trust`); toast(x.ok ? "Trust reset – test the node again" : x.error, !x.ok); });

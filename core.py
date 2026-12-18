@@ -87,6 +87,9 @@ CREATE TABLE IF NOT EXISTS notify(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id 
   created INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, to_log INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, name TEXT NOT NULL, ref TEXT DEFAULT '', size INTEGER, status TEXT NOT NULL DEFAULT 'creating', note TEXT DEFAULT '', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS port_forwards(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, public_port INTEGER NOT NULL UNIQUE, target_port INTEGER NOT NULL, proto TEXT NOT NULL DEFAULT 'tcp', status TEXT NOT NULL DEFAULT 'active', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ips(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER NOT NULL, ip TEXT NOT NULL UNIQUE, server_id INTEGER, note TEXT DEFAULT '',
+  bound INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ok', created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_ips_node ON ips(node_id, server_id);
 CREATE TABLE IF NOT EXISTS status_hist(node_id INTEGER NOT NULL, t INTEGER NOT NULL, up INTEGER NOT NULL, PRIMARY KEY(node_id,t));
 CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', server_id INTEGER, created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ticket_msgs(id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL, user_id INTEGER NOT NULL, staff INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, created INTEGER NOT NULL);
@@ -216,6 +219,7 @@ CONT_RE = re.compile(r"^axp-[0-9]{1,9}-[a-f0-9]{6}$")
 IMG_RE = re.compile(r"^(ubuntu|images|local):[A-Za-z0-9._/\-:]{1,60}$")
 DOCKER_IMG_RE = re.compile(r"^[a-z0-9][a-z0-9._\-]{0,40}(:[A-Za-z0-9._\-]{1,40})?$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9_\-]{0,32}$")
+IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 LISTEN_RE = re.compile(r"^(0\.0\.0\.0|\[::\]|\[[0-9A-Fa-f:]{2,39}\]|(\d{1,3}\.){3}\d{1,3})$")   # IPv4, [::] (dual-stack) or [ipv6]
 
 class RateLimiter:

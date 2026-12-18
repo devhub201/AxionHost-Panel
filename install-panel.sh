@@ -131,7 +131,8 @@ install_engine() {   # $1 = docker | lxd
   qemu)
     step "Installing QEMU" apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage sshpass curl || return 1
     command -v qemu-system-x86_64 >/dev/null || return 1
-    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then ok "Hardware KVM available - fast VMs"; else warn "No /dev/kvm - VMs run in software emulation (TCG), roughly 6-15x slower. Fine for free/test VPS."; fi
+    printf 'options kvm_intel nested=1\noptions kvm_amd nested=1\n' > /etc/modprobe.d/axion-kvm.conf 2>/dev/null || true
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then ok "Hardware KVM available - VPS are real KVM VMs (nested virtualization allowed in them when the host supports it)"; else warn "No /dev/kvm - VMs run in software emulation (TCG), roughly 6-15x slower. Fine for free/test VPS."; fi
     ok "QEMU ready ($(qemu-system-x86_64 --version | head -1))";;
   lxc)
     if command -v lxc-create >/dev/null 2>&1 && command -v socat >/dev/null 2>&1; then ok "LXC packages already installed"
@@ -281,7 +282,8 @@ cmd_node() { need_root; mkdir -p "$(dirname "$LOG")"; : > "$LOG"; banner
   systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
   local SPORT; SPORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}'); SPORT=${SPORT:-22}; ok "SSH is listening on port $SPORT"
   printf '\n  %sVPS engine for this node%s\n    1) %sDocker%s  - works on almost any server\n    2) LXD     system containers or VMs\n    3) LXC     plain LXC containers (best inside another container/VPS)\n    4) QEMU    full virtual machines\n' "$B" "$N" "$A" "$N"
-  local E; case "$(ask "Choose" 1)" in 2) E=lxd;; 3) E=lxc;; 4) E=qemu;; *) E=docker;; esac
+  local E DEF=1; [ -r /dev/kvm ] && [ -w /dev/kvm ] && { DEF=4; info "/dev/kvm found - QEMU (real KVM VMs) is the best choice here"; }
+  case "$(ask "Choose" "$DEF")" in 2) E=lxd;; 3) E=lxc;; 4) E=qemu;; *) E=docker;; esac
   head_ "3 · Installing the $E engine"
   install_engine "$E" || { bad "Engine install failed - see $LOG"; exit 1; }
   head_ "4 · Connecting to the panel"
@@ -332,8 +334,11 @@ cmd_install() {
     printf '\n  %sThis node%s\n' "$B" "$N"
     if [ "$HAS6" = 1 ]; then LISTEN="[::]"; info "IPv6 present → VPS SSH ports listen on IPv6 + IPv4 (dual-stack)"; else LISTEN="0.0.0.0"; fi
     NODEHOST=$(ask "Address users SSH to (IP or hostname)" "${IP4:-$IP6}")
-    printf '\n  %sVPS engine%s\n    1) %sDocker%s  ← recommended: works on any VPS / server, no LXD setup\n    2) LXD     full system containers or VMs, needs LXD ready\n    3) LXC     plain LXC containers, works on a VPS that is itself a container (no LXD)\n\n' "$B" "$N" "$A" "$N"
-    case "$(ask "Choose" 1)" in 2) ENGINE=lxd;; 3) ENGINE=lxc;; *) ENGINE=docker;; esac
+    local KVMOK=0 DEF=1; [ -r /dev/kvm ] && [ -w /dev/kvm ] && KVMOK=1 && DEF=4
+    printf '\n  %sVPS engine%s\n' "$B" "$N"
+    if [ "$KVMOK" = 1 ]; then printf '    4) %sQEMU/KVM%s  ← recommended here: real KVM virtual machines, fastest, guests report "kvm"\n' "$B" "$N"; else warn "No /dev/kvm on this machine - real KVM VPS are not possible here (use a host with KVM)"; fi
+    printf '    1) Docker   containers, work on any server\n    2) LXD      system containers or VMs, needs LXD ready\n    3) LXC      plain LXC containers, work inside another container\n'
+    case "$(ask "Choose" "$DEF")" in 2) ENGINE=lxd;; 3) ENGINE=lxc;; 4) ENGINE=qemu;; *) ENGINE=docker;; esac
     SSHA=$(ask "VPS SSH port range — start" 20000); SSHB=$(ask "VPS SSH port range — end" 29999)
     case "$SSHA$SSHB" in *[!0-9]*) bad "Ports must be numbers"; exit 1;; esac
     write_config; set_backend "$ENGINE"; ok "config.panel.json written (chmod 600)"; install_engine "$ENGINE" || warn "Engine not ready — fix it, then run:  ./install-panel.sh engine $ENGINE"; step "Preparing database" "$VENV/bin/python" -c "import core;c=core.load_config('$CFG');core.init_db(core.connect(c['db_path']))"

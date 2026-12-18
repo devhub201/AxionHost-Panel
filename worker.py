@@ -178,7 +178,7 @@ class Worker(qemu_vm.QemuMixin):
     def __init__(self, cfg, db=None, run=real_run, sleep=time.sleep):
         self.cfg, self.run, self.sleep = cfg, run, sleep
         self.db = db or core.connect(cfg["db_path"]); core.init_db(self.db)
-        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0)
+        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0)
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}
@@ -521,6 +521,43 @@ class Worker(qemu_vm.QemuMixin):
                 try: self.apply_ports(n["id"])
                 except JobError: log.warning("port sync failed on node %s", n["id"], exc_info=True)
 
+    def sync_ips(self, force=False, only=None):
+        """Public IPs: bind each assigned IP on its node and send port 22 on it to the VPS's SSH port. Idempotent, re-applied every few minutes."""
+        prev = self.cur_node
+        try:
+            for n in list(self.live_nodes()):
+                if only and n["id"] != only: continue
+                self._sync_ips_node(n, force)
+        finally: self.cur_node = prev
+
+    def _sync_ips_node(self, n, force):
+        if True:
+            rows = self.db.execute("SELECT i.*,s.ssh_port sp,s.status sst,s.deleted sdel,s.container FROM ips i LEFT JOIN servers s ON s.id=i.server_id WHERE i.node_id=?", (n["id"],)).fetchall()
+            if not rows and not self.__dict__.get("_ips_applied", {}).get(n["id"]): return
+            L = ["command -v iptables >/dev/null 2>&1 || { echo 'iptables is not installed on this node'; exit 3; }",
+                 "IF=$(ip -4 route show default | awk '{print $5; exit}')",
+                 "iptables -t nat -S PREROUTING | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables -t nat $l; done"]
+            listen = (n["listen"] or "0.0.0.0")
+            for r in rows:
+                if not core.IPV4_RE.match(r["ip"]): continue
+                live = r["server_id"] and not r["sdel"] and r["sp"] and r["state"] == "ok"
+                if live:
+                    L.append('ip -4 addr show | grep -qw "%s" && echo "HAD %s" || { ip addr add %s/32 dev "$IF" && echo "ADDED %s"; }' % (r["ip"], r["ip"], r["ip"], r["ip"]))
+                    tgt = ("-j DNAT --to-destination %s:%d" % (listen, r["sp"])) if listen not in ("0.0.0.0", "::", "[::]") and ":" not in listen else ("-j REDIRECT --to-ports %d" % r["sp"])
+                    L.append("iptables -t nat -A PREROUTING -d %s -p tcp --dport 22 -m comment --comment axp-ip-%d %s" % (r["ip"], r["id"], tgt))
+                elif r["bound"] or r["state"] == "deleting":
+                    L.append('ip -4 addr show | grep -qw "%s" && ip addr del %s/32 dev "$IF" && echo "REMOVED %s"; true' % (r["ip"], r["ip"], r["ip"]))
+            script = "\n".join(L) + "\n"; last = self.__dict__.setdefault("_ips_applied", {})
+            if not force and last.get(n["id"]) == (script, now() // 300): return
+            rc, out = self._exec(["sh", "-s"], input=script, timeout=60)
+            if rc != 0: log.warning("public IP sync failed on node %s: %s", n["id"], out[-200:]); return
+            last[n["id"]] = (script, now() // 300)
+            for line in out.splitlines():
+                k, _, ip_ = line.strip().partition(" ")
+                if k == "ADDED": self.db.execute("UPDATE ips SET bound=1 WHERE ip=?", (ip_,))
+                elif k == "REMOVED": self.db.execute("UPDATE ips SET bound=0 WHERE ip=?", (ip_,))
+            self.db.execute("DELETE FROM ips WHERE state='deleting' AND node_id=?", (n["id"],))
+
     def job_delete(self, s, p):
         self.tools_reset(s["id"])
         if self.qemu_mode: self.q_delete(s)
@@ -533,8 +570,11 @@ class Worker(qemu_vm.QemuMixin):
             except JobError: pass
         self.db.execute("DELETE FROM snapshots WHERE server_id=?", (s["id"],)); self.db.execute("DELETE FROM port_forwards WHERE server_id=?", (s["id"],))
         self.db.execute("UPDATE servers SET deleted=1,status='deleted',ssh_port=NULL WHERE id=?", (s["id"],))
+        self.db.execute("UPDATE ips SET server_id=NULL WHERE server_id=?", (s["id"],))
         try: self.apply_ports(s["node_id"], force=True)
         except JobError: pass
+        try: self.sync_ips(force=True, only=s["node_id"])
+        except Exception: log.warning("ip sync after delete failed", exc_info=True)
         return "deleted"
 
     # ---- periodic ----
@@ -798,7 +838,7 @@ class Worker(qemu_vm.QemuMixin):
 
     def tick(self):
         n = self.process_jobs(); t = now()
-        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("stats", 60, self.sync_stats)):
+        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("stats", 60, self.sync_stats)):
             if t - self.last[name] >= every:
                 self.last[name] = t
                 try: fn()

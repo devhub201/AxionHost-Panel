@@ -99,6 +99,9 @@ def create_app(cfg=None, http=None):
         d["direct_ssh"] = bool(n["direct_ssh"]) if n else True
         d["prov_step"] = r["prov_step"] if r["status"] == "provisioning" else None
         d["ssh"] = ("ssh root@%s -p %s" % (n["host"] or "<node-ip>", r["ssh_port"])) if n and r["ssh_port"] and n["direct_ssh"] else ""
+        pip = db.execute("SELECT ip FROM ips WHERE server_id=? AND state='ok'", (r["id"],)).fetchone()
+        d["public_ip"] = pip["ip"] if pip else ""
+        if pip: d["ssh"] = "ssh root@%s" % pip["ip"]
         d["usage"] = dict(cpu_pct=r["cpu_pct"], mem_used=r["mem_used"], at=r["stat_at"]) if r["status"] == "running" and r["stat_at"] else None
         return d
 
@@ -672,7 +675,29 @@ def create_app(cfg=None, http=None):
     @A("admin", rate=(20, 60))
     def a_give_vps():
         d = body()
-        return run(lambda: dict(id=ops.staff_deploy(db, cfg, current()["id"], d.get("user"), d.get("plan"), d.get("node"), d.get("image"), d.get("name"), geti(d, "days"), ip())))
+        return run(lambda: dict(id=ops.staff_deploy(db, cfg, current()["id"], d.get("user"), d.get("plan"), d.get("node"), d.get("image"), d.get("name"), geti(d, "days"), ip(), d.get("public_ip") or "")))
+
+    @app.get("/api/admin/ips")
+    @A("support")
+    def a_ips(): return ok(rows=ops.ip_list(db, request.args.get("node")))
+
+    @app.post("/api/admin/ips")
+    @A("admin", rate=(30, 60))
+    def a_ip_add():
+        d = body(); return run(lambda: ops.ip_add(db, current()["id"], d.get("node"), d.get("spec"), d.get("note") or "", ip()))
+
+    @app.post("/api/admin/ips/delete")
+    @A("admin", rate=(60, 60))
+    def a_ip_del(): return run(lambda: ops.ip_remove(db, current()["id"], body().get("id"), ip()) and None)
+
+    @app.post("/api/admin/ips/assign")
+    @A("admin", rate=(60, 60))
+    def a_ip_assign():
+        d = body(); return run(lambda: dict(ip=ops.ip_assign(db, current()["id"], d.get("id"), d.get("server"), ip())))
+
+    @app.post("/api/admin/ips/unassign")
+    @A("admin", rate=(60, 60))
+    def a_ip_unassign(): return run(lambda: ops.ip_unassign(db, current()["id"], body().get("id"), ip()) and None)
 
     @app.post("/api/admin/giveall")
     @A("owner", rate=(12, 300))

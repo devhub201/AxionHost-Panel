@@ -36,11 +36,15 @@
         <div><label class="f">Node</label><select class="i" id="gn">${opt(nd.rows, "id", x => `${x.flag || ""} ${x.name}`)}</select></div></div>
       <div class="grid g2"><div><label class="f">Operating system</label><select class="i" id="gi">${opt(im.rows, "key", x => x.label)}</select></div>
         <div><label class="f">Runs for (days)</label><input class="i" id="gd" type="number" min="1" max="3650" value="30"></div></div>
+      <label class="f">Public IP</label><select class="i" id="gip"><option value="">None (SSH on node IP + port)</option></select>
       <label class="f">VPS name (optional)</label><input class="i" id="gname" maxlength="32" placeholder="mc-eu-1">
       <div class="msg" id="gmsg"></div><div class="row" style="margin-top:16px"><button class="btn w" id="gok">Create VPS</button></div></div>`;
+    const loadIps = async () => { const x = await api("GET", "/api/admin/ips?node=" + $("#gn").value), free = x.ok ? x.rows.filter(i => !i.server_id) : [];
+      $("#gip").innerHTML = '<option value="">None (SSH on node IP + port)</option>' + (free.length ? '<option value="auto">Auto: next free IP</option>' : "") + free.map(i => `<option value="${i.id}">${esc(i.ip)}</option>`).join(""); };
+    $("#gn").onchange = loadIps; loadIps();
     $("#gok").onclick = async e => {
       const b = e.target, m = $("#gmsg"); b.disabled = true; m.className = "msg"; m.textContent = "";
-      const x = await api("POST", "/api/admin/vps", { user: $("#gu").value, plan: $("#gp").value, node: +$("#gn").value, image: $("#gi").value, name: $("#gname").value, days: +$("#gd").value });
+      const x = await api("POST", "/api/admin/vps", { user: $("#gu").value, plan: $("#gp").value, node: +$("#gn").value, image: $("#gi").value, name: $("#gname").value, days: +$("#gd").value, public_ip: $("#gip").value });
       b.disabled = false; if (!x.ok) { m.textContent = x.error || "Failed"; return; }
       m.className = "msg ok"; m.textContent = "VPS #" + x.id + " is being set up. It appears on the customer's Home in a minute or two."; toast("VPS created");
     };
