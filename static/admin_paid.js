@@ -25,6 +25,10 @@
     ["sl", "ga"].forEach(id => { const b = document.getElementById(id); if (b) b.remove(); });
   };
 
+  // site settings: hide the BOLTs / referral economy keys
+  const HIDE = ["bolts_per_invite", "referral_new", "referral_reward", "referral_max", "daily_bolts", "booster_bonus", "signup_bonus", "invite_min_age_days", "refund_on_fail"], _set = S.settings;
+  S.settings = async () => { await _set(); HIDE.forEach(k => { const el = pane.querySelector(`[data-k="${k}"]`); if (el) (el.closest("label.row") || el.closest("div")).remove(); }); };
+
   // Give VPS
   S.give = async () => {
     const [pl, nd, im] = await Promise.all(["plans", "nodes", "images"].map(k => api("GET", "/api/admin/" + k)));
