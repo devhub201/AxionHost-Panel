@@ -65,6 +65,13 @@ __axion_banner
 unset -f __axion_banner __axion_row 2>/dev/null
 """
 
+BANNER_REMOVE = r"""
+rm -rf /etc/axion /etc/profile.d/axion.sh 2>/dev/null
+for f in /root/.bashrc /root/.profile; do [ -f "$f" ] && sed -i '/axion\/banner/d' "$f"; done
+touch /root/.hushlogin; : > /etc/motd 2>/dev/null; chmod -x /etc/update-motd.d/* 2>/dev/null
+true
+"""
+
 BANNER_SETUP = r"""
 mkdir -p /etc/axion /etc/profile.d
 cat > /etc/axion/vps.conf <<'AXEOF'
@@ -178,7 +185,7 @@ class Worker(qemu_vm.QemuMixin):
     def __init__(self, cfg, db=None, run=real_run, sleep=time.sleep):
         self.cfg, self.run, self.sleep = cfg, run, sleep
         self.db = db or core.connect(cfg["db_path"]); core.init_db(self.db)
-        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0)
+        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0, abuse=0)
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}
@@ -521,6 +528,24 @@ class Worker(qemu_vm.QemuMixin):
                 try: self.apply_ports(n["id"])
                 except JobError: log.warning("port sync failed on node %s", n["id"], exc_info=True)
 
+    def sync_abuse(self):
+        """Outbound SMTP (port 25) is blocked for every VPS on container nodes: the usual cause of spam complaints and provider bans."""
+        want = core.get_settings(self.db).get("block_smtp", "1") == "1"
+        prev = self.cur_node
+        try:
+            for n in list(self.live_nodes()):
+                if self.qemu_mode: continue                       # QEMU user-mode networking: guests cannot be filtered with FORWARD rules
+                script = ("command -v iptables >/dev/null 2>&1 || exit 0\n"
+                          "for C in FORWARD DOCKER-USER; do iptables -S $C >/dev/null 2>&1 || continue; iptables -S $C | grep axp-abuse | sed 's/^-A/-D/' | while read -r l; do iptables $l; done\n")
+                if want: script += "  iptables -I $C 1 -p tcp --dport 25 -m comment --comment axp-abuse-smtp -j REJECT --reject-with tcp-reset\n"
+                script += "done\n"
+                last = self.__dict__.setdefault("_abuse_applied", {})
+                if last.get(n["id"]) == (script, now() // 600): continue
+                rc, out = self._exec(["sh", "-s"], input=script, timeout=40)
+                if rc == 0: last[n["id"]] = (script, now() // 600)
+                else: log.warning("abuse rules failed on node %s: %s", n["id"], out[-200:])
+        finally: self.cur_node = prev
+
     def sync_ips(self, force=False, only=None):
         """Public IPs: bind each assigned IP on its node and send port 22 on it to the VPS's SSH port. Idempotent, re-applied every few minutes."""
         prev = self.cur_node
@@ -581,13 +606,9 @@ class Worker(qemu_vm.QemuMixin):
 
     # ---- helper tools (sshx / pinggy) ----
     def install_banner(self, s):
-        """Write the AxionHost login banner (+ this VPS's specs) into the guest. Best effort - never fails a job."""
-        try:
-            n = self.db.execute("SELECT name,flag FROM nodes WHERE id=?", (s["node_id"],)).fetchone()
-            clean = lambda v, k=24: re.sub(r"[^A-Za-z0-9 ._+\-]", "", str(v or ""))[:k].strip() or "-"
-            conf = "AX_PLAN='%s'\nAX_NODE='%s'\nAX_CPU='%d'\nAX_RAM='%d'\nAX_DISK='%d'" % (clean(s["plan_name"]), clean(((n["flag"] + " ") if n and n["flag"] else "") + (n["name"] if n else "")), int(s["cpu"]), int(s["ram"]), int(s["disk"]))
-            self.vexec(s, BANNER_SETUP % (conf, BANNER_SH), timeout=60)
-        except Exception: log.warning("banner install failed for %s", s["id"], exc_info=True)
+        """No login banner any more: keep the shell prompt clean and remove the banner older VPS got. Best effort - never fails a job."""
+        try: self.vexec(s, BANNER_REMOVE, timeout=60)
+        except Exception: log.warning("banner cleanup failed for %s", s["id"], exc_info=True)
 
     def vexec(self, s, script, timeout=120):
         if self.qemu_mode: return 0, ""
@@ -679,7 +700,13 @@ class Worker(qemu_vm.QemuMixin):
                 for r in rows:
                     if r["status"] != "running": continue
                     rc, out = self.lxc("query", "/1.0/instances/%s/state" % r["container"], check=False, timeout=20)
-                    try: vals[r["container"]] = (None, int(((json.loads(out).get("memory") or {}).get("usage")) or 0)) if rc == 0 else (None, None)
+                    try:
+                        st = json.loads(out) if rc == 0 else {}
+                        mem = int(((st.get("memory") or {}).get("usage")) or 0) if rc == 0 else None
+                        ns = int(((st.get("cpu") or {}).get("usage")) or 0); t = time.time(); prev = self.__dict__.setdefault("_cpu_prev", {}).get(r["container"]); pct = None
+                        if ns and prev and t > prev[1] and ns >= prev[0]: pct = (ns - prev[0]) / 1e9 / (t - prev[1]) * 100.0     # % of one core
+                        if ns: self._cpu_prev[r["container"]] = (ns, t)
+                        vals[r["container"]] = (pct, mem)
                     except (ValueError, TypeError): pass
             for r in rows:
                 v = vals.get(r["container"]) if r["status"] == "running" else None
@@ -838,7 +865,7 @@ class Worker(qemu_vm.QemuMixin):
 
     def tick(self):
         n = self.process_jobs(); t = now()
-        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("stats", 60, self.sync_stats)):
+        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("abuse", 60, self.sync_abuse), ("stats", 60, self.sync_stats)):
             if t - self.last[name] >= every:
                 self.last[name] = t
                 try: fn()

@@ -471,8 +471,15 @@ def cmd_query(path):
         raise Fail("container not found")
     s = status(n)
     mem = cg_read(n, "memory.current") or cg_read(n, "memory.usage_in_bytes")
+    cpu_ns = 0
+    for l in cg_read(n, "cpu.stat").splitlines():                    # cgroup v2: usage_usec; v1: cpuacct.usage (ns)
+        if l.startswith("usage_usec "):
+            try: cpu_ns = int(l.split()[1]) * 1000
+            except ValueError: pass
+    if not cpu_ns:
+        v = cg_read(n, "cpuacct.usage"); cpu_ns = int(v) if v.isdigit() else 0
     print(json.dumps({"status": "Running" if s == "RUNNING" else "Stopped",
-                      "memory": {"usage": int(mem) if mem.isdigit() else 0},
+                      "memory": {"usage": int(mem) if mem.isdigit() else 0}, "cpu": {"usage": cpu_ns},
                       "disk": {"root": {"usage": disk_usage(n)}}, "processes": 0}))
 
 

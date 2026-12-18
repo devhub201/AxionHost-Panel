@@ -112,7 +112,7 @@ P.server = () => {
       <div data-pane="overview">${diskCard(s.disk_info)}</div>
       ${r.jobs.length ? `<div class="card" data-pane="overview"><h3>Recent activity</h3><div class="tl" style="margin-top:8px">${r.jobs.slice(0, 8).map(j => `<div class="${esc(j.status)}"><i></i><span>${esc(j.action)}${j.status === "failed" ? ' <span class="sub">— ' + esc(j.result) + "</span>" : ""}</span><em>${esc(j.status)} • ${dt(j.created)}</em></div>`).join("")}</div></div>` : ""}
     </div><div>
-      <div class="card" data-pane="overview console"><h3>Connect</h3><div class="d">Log in as <b>root</b>. Your login screen shows these specs and the AxionHost banner.</div><div class="conn">
+      <div class="card" data-pane="overview console"><h3>Connect</h3><div class="d">Log in as <b>root</b>.</div><div class="conn">
         ${s.ssh ? crow("SSH", s.ssh, "cp") + crow("Host", s.public_ip || nd.host || "-") + crow("Port", s.public_ip ? "22" : String(s.ssh_port || "-")) : (s.direct_ssh === false ? '<div class="sub">Direct SSH ports are not open on this node. Use the browser terminal, or start Pinggy / SSHX below.</div>' : "")}
         ${crow("User", "root")}</div></div>
       ${PAID ? `<div class="card" data-pane="overview"><h3>Expiry</h3><div class="d">Your VPS is managed by AxionHost. Need more time or a bigger plan? <a href="/support" style="color:var(--g2,#e8b84a)">Open a ticket</a>.</div><div class="exp ${daysLeft < 3 ? "low" : ""}"><i style="width:${pctLeft}%"></i></div><div class="row sp"><span class="sub">Expires ${dt(s.expires_at)}</span><b>${left(s.expires_at)}</b></div></div>` : ""}
