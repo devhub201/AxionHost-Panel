@@ -126,7 +126,7 @@ def deploy(db, cfg, user, plan_key, node_id, image_key, name, ip="", staff=False
         if plan["type"] == "vm" and str(cfg.get("backend", "lxd")).lower() in ("docker", "lxc"): raise OpError("This plan is not available on this node")
         if node["health"] == "offline": raise OpError("That location is offline right now. Pick another or try again shortly.")
         lim = geti(s, "max_servers_per_user")
-        if db.execute("SELECT COUNT(*) FROM servers WHERE user_id=? AND deleted=0", (u["id"],)).fetchone()[0] >= lim: raise OpError("Server limit reached (%d)" % lim)
+        if not staff and db.execute("SELECT COUNT(*) FROM servers WHERE user_id=? AND deleted=0", (u["id"],)).fetchone()[0] >= lim: raise OpError("Server limit reached (%d)" % lim)
         if db.execute("SELECT COUNT(*) FROM servers WHERE node_id=? AND deleted=0", (node["id"],)).fetchone()[0] >= node["max_servers"]: raise OpError("That location is full. Pick another.")
         if plan["stock"] >= 0 and db.execute("SELECT COUNT(*) FROM servers WHERE plan_key=? AND deleted=0", (plan["key"],)).fetchone()[0] >= plan["stock"]: raise OpError("This plan is sold out")
         try: sid = core.create_server_row(db, cfg, u, dict(plan), dict(node), dict(img), name)

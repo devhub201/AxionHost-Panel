@@ -5,8 +5,8 @@
     ["Configure Network", "Assigning IP & routing"], ["Setup SSH Access", "Installing & configuring SSH"], ["Finalize Machine", "Saving to database"]];
   const E = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   let card = null, sid = null, t0 = 0, tick = null, closed = new Set();
-  try { JSON.parse(sessionStorage.getItem("axprov") || "[]").forEach(x => closed.add(x)); } catch (e) {}
-  const saveClosed = () => { try { sessionStorage.setItem("axprov", JSON.stringify([...closed])); } catch (e) {} };
+  try { JSON.parse(localStorage.getItem("axprov") || "[]").forEach(x => closed.add(x)); } catch (e) {}
+  const saveClosed = () => { try { localStorage.setItem("axprov", JSON.stringify([...closed])); } catch (e) {} };
 
   function paint(s) {
     const failed = s.status === "failed", done = s.status === "running" || s.status === "stopped";
@@ -35,7 +35,7 @@
   }
   async function watch() {
     const r = await api("GET", "/api/servers"); if (r.status === 401 || r.status === 403) return;
-    if (r.ok && !card) { const s = r.servers.find(x => x.status === "provisioning" && !closed.has(x.id)); if (s) { const d = await api("GET", "/api/servers/" + s.id); open(d.ok ? d.server : s); } }
+    if (r.ok && !card) { const s = r.servers.find(x => x.status === "provisioning" && !closed.has(x.id) && Date.now() / 1000 - (x.created_at || 0) < 900); if (s) { const d = await api("GET", "/api/servers/" + s.id); open(d.ok ? d.server : s); } }
     setTimeout(watch, card ? 8000 : 5000);
   }
   window.provCard = id => { closed.delete(id); api("GET", "/api/servers/" + id).then(d => d.ok && open(d.server)); };

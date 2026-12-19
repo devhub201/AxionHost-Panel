@@ -46,4 +46,10 @@ st, j = ca.j("post", "/api/admin/vps", dict(user="cust@x.com", plan="nope", node
 st, j = ca.j("post", "/api/admin/servers/%d" % sid, dict(act="extend", days=30)) if False else (0, {})
 ops.admin_server(db, 1, sid, "extend", days=30); r2 = db.execute("SELECT expires_at FROM servers WHERE id=?", (sid,)).fetchone()
 check("admin can extend", r2["expires_at"] - row["expires_at"] == 30 * 86400)
+for i in range(5):
+    st, j = ca.j("post", "/api/admin/vps", dict(user="cust@x.com", plan=plan["key"], node=nid, image=img["key"], name="bulk%d" % i)); 
+    if st != 200: break
+check("admin can give more VPS than the self-serve limit", st == 200, (st, j))
+uid = db.execute("SELECT id FROM users WHERE email='cust@x.com'").fetchone()[0]
+st, j = ca.j("post", "/api/admin/users/%d" % uid, dict(role="support")); check("owner sets role", st == 200 and db.execute("SELECT role FROM users WHERE id=?", (uid,)).fetchone()[0] == "support", (st, j))
 print("paid tests: %d passed, %d failed" % (PASS, FAIL)); sys.exit(1 if FAIL else 0)
