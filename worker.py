@@ -359,7 +359,7 @@ class Worker(qemu_vm.QemuMixin):
                 for k, v in (("security.nesting", "true"), ("security.syscalls.intercept.mknod", "true"), ("security.syscalls.intercept.setxattr", "true"), ("limits.memory.swap", "false")):
                     self.lxc("config", "set", t, k, v, check=False)
                 for dev in self.nested_ok():                                         # nested KVM / TUN for people who run VMs or VPNs inside their VPS
-                    self.lxc("config", "device", "add", t, "axdev" + dev.replace("/", "_"), "unix-char", "source=" + dev, "path=" + dev, check=False)
+                    self.lxc("config", "device", "add", t, "axdev" + dev.replace("/", "_"), "unix-char", "source=" + dev, "path=" + dev, *self.devmode(), check=False)
             self.db.execute("UPDATE servers SET perf_sig=? WHERE id=?", (eff["sig"], s["id"]))
             self.stage(s, 3)
             self.lxc("start", t, timeout=180)
@@ -698,6 +698,10 @@ class Worker(qemu_vm.QemuMixin):
                 state = self.nested_state(r, on)
                 if state != (r["nested_state"] or ""): self.db.execute("UPDATE servers SET nested_state=? WHERE id=?", (state, r["id"]))
 
+    def devmode(self):
+        """Real LXD maps the container's root to an unprivileged uid, so /dev/kvm (root:kvm 0660 on the host) must be world-usable inside."""
+        return [] if (self.cfg.get("lxc_bin") or "").endswith("axlxc") else ["mode=0666"]
+
     def nested_state(self, r, on):
         if not on: return "off"
         rc, _ = self._exec(["sh", "-c", "[ -c /dev/kvm ]"], timeout=15)
@@ -707,7 +711,7 @@ class Worker(qemu_vm.QemuMixin):
             if self.docker_mode:
                 rc, _ = self.dk("exec", t, "test", "-c", "/dev/kvm", check=False, timeout=20)
                 return "ok" if rc == 0 else "restart"                                # Docker cannot add a device live: it needs a redeploy
-            rc, _ = self.lxc("exec", t, "--", "test", "-c", "/dev/kvm", check=False, timeout=20)
+            rc, _ = self.lxc("exec", t, "--", "sh", "-c", "[ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]", check=False, timeout=20)
             if rc == 0: return "ok"
             if (self.cfg.get("lxc_bin") or "").endswith("axlxc"):
                 self.lxc("config", "device", "add", t, "axdev_dev_kvm", "unix-char", "source=/dev/kvm", "path=/dev/kvm", check=False)   # saves + attaches live
@@ -716,8 +720,9 @@ class Worker(qemu_vm.QemuMixin):
                     if rc == 0 and json.loads(out.strip().splitlines()[-1]).get("kvm_inside"): return "fixed"
                 except (ValueError, IndexError): pass
             else:
-                self.lxc("config", "device", "add", t, "axdev_dev_kvm", "unix-char", "source=/dev/kvm", "path=/dev/kvm", check=False)
-                rc, _ = self.lxc("exec", t, "--", "test", "-c", "/dev/kvm", check=False, timeout=20)
+                self.lxc("config", "device", "remove", t, "axdev_dev_kvm", check=False)        # a device added without mode=0666 is unusable for root inside an unprivileged container
+                self.lxc("config", "device", "add", t, "axdev_dev_kvm", "unix-char", "source=/dev/kvm", "path=/dev/kvm", *self.devmode(), check=False)
+                rc, _ = self.lxc("exec", t, "--", "sh", "-c", "[ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]", check=False, timeout=20)
                 if rc == 0: return "fixed"
         except JobError as e:
             log.warning("nested check for %s failed: %s", r["container"], e)
