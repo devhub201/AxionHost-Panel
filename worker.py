@@ -264,12 +264,12 @@ class Worker(qemu_vm.QemuMixin):
         if not DOCKER_IMG_RE.match(img): raise JobError("bad image")
         self.stage(s, 1)
         self.dk("rm", "-f", name, check=False, timeout=120)                          # idempotent re-run
-        ram, cpu, disk = int(s["ram"]), int(s["cpu"]), int(s["disk"])
+        eff = ops.effective(self.db, s); ram, cpu, disk = eff["ram"], eff["cpu"], int(s["disk"])
         host_cpus = self.host_cpus() or cpu
         if cpu > host_cpus:                                                          # Docker rejects --cpus above the host's core count
-            log.warning("plan wants %d vCPU but this node has %d - %s gets %d", cpu, host_cpus, name, host_cpus); cpu = host_cpus
+            log.warning("plan wants %s vCPU but this node has %d - %s gets %d", cpu, host_cpus, name, host_cpus); cpu = host_cpus
         base = ["run", "-d", "--init", "--name", name, "--hostname", name, "--restart", "unless-stopped",
-                "--memory", "%dm" % (ram * 1024), "--memory-swap", "%dm" % (ram * 1024), "--cpus", str(cpu), "--pids-limit", "4096",
+                "--memory", "%dm" % (ram * 1024), "--memory-swap", "%dm" % (ram * 1024), "--cpus", "%g" % cpu, "--cpu-shares", str(eff["shares"]), "--pids-limit", "4096",
                 "-p", "%s:%d:22" % (self.listen_addr(s), int(s["ssh_port"]))]
         base += self.lxcfs_args()
         for dev in self.nested_ok(): base += ["--device", "%s:%s" % (dev, dev)]
@@ -348,8 +348,11 @@ class Worker(qemu_vm.QemuMixin):
         self.lxc("init", image, t, "-s", self.cfg["lxc_storage_pool"], *(["--vm"] if s["type"] == "vm" else []), timeout=900)
         try:
             self.stage(s, 2)
-            self.lxc("config", "set", t, "limits.memory", "%dMB" % (int(s["ram"]) * 1024))
-            self.lxc("config", "set", t, "limits.cpu", int(s["cpu"]))
+            eff = ops.effective(self.db, s)
+            self.lxc("config", "set", t, "limits.memory", "%dMB" % (eff["ram"] * 1024))
+            self.lxc("config", "set", t, "limits.cpu", eff["cpu_cores"])
+            self.lxc("config", "set", t, "limits.cpu.allowance", "%d%%" % eff["cpu_pct"], check=False)
+            self.lxc("config", "set", t, "limits.cpu.priority", str(max(0, min(10, round(eff["shares"] / 1024.0 * 5)))), check=False)
             rc, _ = self.lxc("config", "device", "set", t, "root", "size=%dGB" % int(s["disk"]), check=False)
             if rc != 0: self.lxc("config", "device", "override", t, "root", "size=%dGB" % int(s["disk"]))
             if s["type"] != "vm":
@@ -357,6 +360,7 @@ class Worker(qemu_vm.QemuMixin):
                     self.lxc("config", "set", t, k, v, check=False)
                 for dev in self.nested_ok():                                         # nested KVM / TUN for people who run VMs or VPNs inside their VPS
                     self.lxc("config", "device", "add", t, "axdev" + dev.replace("/", "_"), "unix-char", "source=" + dev, "path=" + dev, check=False)
+            self.db.execute("UPDATE servers SET perf_sig=? WHERE id=?", (eff["sig"], s["id"]))
             self.stage(s, 3)
             self.lxc("start", t, timeout=180)
             for _ in range(45):                                                       # wait until the guest answers
@@ -653,8 +657,10 @@ class Worker(qemu_vm.QemuMixin):
     def sync_nodes(self):
         for n in self.db.execute("SELECT * FROM nodes WHERE enabled=1").fetchall():
             self.on(n["id"])
+            t0 = time.time()
             try: rc, out = self._exec(["sh", "-s"], input=nodes.health_script(self.cfg.get("lxc_bin")), timeout=45)
             except JobError as e: rc, out = 255, str(e)
+            self.record_ping(n["id"], round((time.time() - t0) * 1000, 1) if rc == 0 else None)
             if rc != 0:
                 self.db.execute("UPDATE nodes SET health='offline',health_note=? WHERE id=?", ((out or "unreachable")[-200:], n["id"])); self.record_up(n["id"], False); self.node_alert(n, {"offline": (out or "unreachable")[-120:]}); continue
             h = nodes.parse_health(out); ok = h["qemu"] if self.qemu_mode else (h["docker"] if self.docker_mode else h["lxd"])
@@ -668,6 +674,75 @@ class Worker(qemu_vm.QemuMixin):
             self.db.execute("UPDATE nodes SET health=?,health_note=?,cpu_total=?,ram_total=?,disk_total=?,disk_free=?,load1=?,seen_at=? WHERE id=?",
                             ("online" if ok else "offline", "" if ok else ("qemu-system-x86_64 / qemu-img not installed" if self.qemu_mode else "Docker is not installed or not running" if self.docker_mode else "LXD is not installed or not running"),
                              h["cpu_total"], h["ram_total"], h["disk_total"], h["disk_free"], h["load1"], now(), n["id"]))
+
+    def sync_perf(self):
+        """Keep every running container VPS on the limits ops.effective() says: medium on the free panel, lifted while boosted, back to medium when a boost ends."""
+        if self.qemu_mode: return
+        for n in self.live_nodes():
+            for r in self.db.execute("SELECT * FROM servers WHERE node_id=? AND deleted=0 AND type!='vm' AND status IN ('running','stopped')", (n["id"],)).fetchall():
+                if not CONT_RE.match(r["container"]): continue
+                eff = ops.effective(self.db, r)
+                if (r["perf_sig"] or "") == eff["sig"]: continue
+                try: self.apply_perf(r, eff)
+                except JobError as e: log.warning("perf update for %s failed: %s", r["container"], e); continue
+                self.db.execute("UPDATE servers SET perf_sig=? WHERE id=?", (eff["sig"], r["id"]))
+
+    def sync_nested(self):
+        """Make sure running VPS really have /dev/kvm when this node has it, fix the ones that do not, and record the truth per VPS
+        (servers.nested_state: ok / fixed / restart / host / off) so the panel can show it instead of leaving the customer guessing."""
+        if self.qemu_mode: return
+        on = str(core.get_settings(self.db).get("nested_virt", "1")) == "1"
+        for n in self.live_nodes():
+            for r in self.db.execute("SELECT * FROM servers WHERE node_id=? AND deleted=0 AND type!='vm' AND status='running'", (n["id"],)).fetchall():
+                if not CONT_RE.match(r["container"]): continue
+                state = self.nested_state(r, on)
+                if state != (r["nested_state"] or ""): self.db.execute("UPDATE servers SET nested_state=? WHERE id=?", (state, r["id"]))
+
+    def nested_state(self, r, on):
+        if not on: return "off"
+        rc, _ = self._exec(["sh", "-c", "[ -c /dev/kvm ]"], timeout=15)
+        if rc != 0: return "host"                                                    # this node has no /dev/kvm - nothing the panel can give
+        t = self.cname(r) if self.docker_mode else self.target(r)
+        try:
+            if self.docker_mode:
+                rc, _ = self.dk("exec", t, "test", "-c", "/dev/kvm", check=False, timeout=20)
+                return "ok" if rc == 0 else "restart"                                # Docker cannot add a device live: it needs a redeploy
+            rc, _ = self.lxc("exec", t, "--", "test", "-c", "/dev/kvm", check=False, timeout=20)
+            if rc == 0: return "ok"
+            if (self.cfg.get("lxc_bin") or "").endswith("axlxc"):
+                self.lxc("config", "device", "add", t, "axdev_dev_kvm", "unix-char", "source=/dev/kvm", "path=/dev/kvm", check=False)   # saves + attaches live
+                rc, out = self.lxc("nested", t, check=False, timeout=40)
+                try:
+                    if rc == 0 and json.loads(out.strip().splitlines()[-1]).get("kvm_inside"): return "fixed"
+                except (ValueError, IndexError): pass
+            else:
+                self.lxc("config", "device", "add", t, "axdev_dev_kvm", "unix-char", "source=/dev/kvm", "path=/dev/kvm", check=False)
+                rc, _ = self.lxc("exec", t, "--", "test", "-c", "/dev/kvm", check=False, timeout=20)
+                if rc == 0: return "fixed"
+        except JobError as e:
+            log.warning("nested check for %s failed: %s", r["container"], e)
+        return "restart"
+
+    def apply_perf(self, s, eff):
+        if self.docker_mode:
+            name = self.cname(s); host = self.host_cpus() or eff["cpu"]; cpu = min(eff["cpu"], host)
+            args = ["update", "--cpus", "%g" % cpu, "--memory", "%dm" % (eff["ram"] * 1024), "--memory-swap", "%dm" % (eff["ram"] * 1024), "--cpu-shares", str(eff["shares"])]
+            rc, out = self.dk(*args, "--blkio-weight", str(eff["io"]), name, check=False, timeout=60)
+            if rc != 0 and "blkio" in out.lower(): rc, out = self.dk(*args, name, check=False, timeout=60)      # IO weight needs the io cgroup controller
+            if rc != 0: raise JobError(out[-200:])
+            return
+        t = self.target(s)
+        self.lxc("config", "set", t, "limits.memory", "%dMB" % (eff["ram"] * 1024))
+        self.lxc("config", "set", t, "limits.cpu", eff["cpu_cores"])
+        self.lxc("config", "set", t, "limits.cpu.allowance", "%d%%" % eff["cpu_pct"])
+        self.lxc("config", "set", t, "limits.cpu.priority", str(max(0, min(10, round(eff["shares"] / 1024.0 * 5)))), check=False)
+        self.lxc("config", "set", t, "limits.disk.priority", str(max(0, min(10, round(eff["io"] / 100.0)))), check=False)
+
+    def record_ping(self, node_id, ms):
+        t = now() // 60 * 60
+        self.db.execute("UPDATE nodes SET ping_ms=? WHERE id=?", (ms, node_id))
+        if ms is not None: self.db.execute("INSERT OR REPLACE INTO ping_hist(node_id,t,ms) VALUES(?,?,?)", (node_id, t, ms))
+        if t % 3600 < 60: self.db.execute("DELETE FROM ping_hist WHERE t<?", (now() - 31 * 86400,))
 
     def record_up(self, node_id, up):
         t = now() // 60 * 60
@@ -865,7 +940,7 @@ class Worker(qemu_vm.QemuMixin):
 
     def tick(self):
         n = self.process_jobs(); t = now()
-        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("abuse", 60, self.sync_abuse), ("stats", 60, self.sync_stats)):
+        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("abuse", 60, self.sync_abuse), ("perf", 30, self.sync_perf), ("nested", 120, self.sync_nested), ("stats", 60, self.sync_stats)):
             if t - self.last[name] >= every:
                 self.last[name] = t
                 try: fn()

@@ -69,7 +69,12 @@ class PanelBot(discord.Client):
             self.db.execute("INSERT OR IGNORE INTO invite_credits(invitee_id,inviter_id,joined) VALUES(?,?,?)", (str(m.id), str(inviter), now()))
 
     async def on_member_update(self, before, after):
+        if bool(after.premium_since) != bool(before.premium_since): self.set_boosting(after.id, bool(after.premium_since))
         if after.premium_since and not before.premium_since: self.pay_booster(after.id)
+
+    def set_boosting(self, discord_id, on):
+        """Server boosters get the VPS booster perk (full CPU + extra RAM) - flag read by ops.effective() and applied by the worker."""
+        self.db.execute("UPDATE users SET discord_boosting=? WHERE discord_id=?", (1 if on else 0, str(discord_id)))
 
     def pay_booster(self, discord_id):
         u = self.user(discord_id); amt = geti(self.S(), "booster_bonus")
@@ -129,7 +134,10 @@ class PanelBot(discord.Client):
                 if tick % 120 == 0:
                     for g in self.guilds:
                         self.credit_invites(g)
-                        for m in g.premium_subscribers: self.pay_booster(m.id)
+                        ids = {str(m.id) for m in g.premium_subscribers}
+                        for m in g.premium_subscribers: self.pay_booster(m.id); self.set_boosting(m.id, True)
+                        for u in self.db.execute("SELECT discord_id FROM users WHERE discord_boosting=1").fetchall():
+                            if u["discord_id"] not in ids and g.get_member(int(u["discord_id"])): self.set_boosting(u["discord_id"], False)
                 if tick % 60 == 0:
                     c = self.db.execute("SELECT COUNT(*) FROM servers WHERE deleted=0").fetchone()[0]
                     await self.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name="%d servers • AxionHost" % c))

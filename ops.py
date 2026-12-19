@@ -496,3 +496,50 @@ def ip_remove(db, actor, ip_id, ip=""):
         if r["bound"]: db.execute("UPDATE ips SET state='deleting' WHERE id=?", (r["id"],))      # the worker removes it from the node, then the row
         else: db.execute("DELETE FROM ips WHERE id=?", (r["id"],))
         audit(db, actor, "admin.ip.remove", r["node_id"], r["ip"], ip)
+
+
+# ---------------- boost + medium performance (free panel) ----------------
+def active_boost(db, s, t=None):
+    """The boost currently lifting this server: a BOLTs boost (timed) or the Discord-booster perk (permanent while boosting). None if neither."""
+    t = t or now()
+    r = db.execute("SELECT * FROM boosts WHERE server_id=? AND expires>? ORDER BY expires DESC LIMIT 1", (s["id"], t)).fetchone()
+    if r: return dict(source="bolts", expires=r["expires"], cpu_add=r["cpu_add"], ram_add=r["ram_add"])
+    st = core.get_settings(db)
+    if st.get("booster_perk") == "1" and st.get("paid_mode") != "1":
+        u = db.execute("SELECT discord_boosting FROM users WHERE id=?", (s["user_id"],)).fetchone()
+        if u and u["discord_boosting"]: return dict(source="discord", expires=None, cpu_add=0, ram_add=max(0, geti(st, "boost_ram")))
+    return None
+
+def effective(db, s, t=None):
+    """Limits a VPS really runs with. Paid mode = the plan as sold. Free panel = medium: only a share of the plan's CPU, lower CPU
+    priority and IO weight, until a boost lifts it to the full plan (+ extras for a BOLTs boost)."""
+    st = core.get_settings(db); free = st.get("paid_mode") != "1"; b = active_boost(db, s, t) if free else None
+    cap = 100 if (not free or b) else min(100, max(10, geti(st, "free_cpu_pct")))
+    cpu_base = int(s["cpu"]) + (b["cpu_add"] if b else 0)
+    cpu = max(0.25, round(cpu_base * cap / 100.0, 2))
+    shares = 1024 if (not free or b) else min(10000, max(2, geti(st, "free_cpu_shares")))
+    io = 500 if (not free or b) else min(1000, max(10, geti(st, "free_io_weight")))
+    ram = int(s["ram"]) + (b["ram_add"] if b else 0)
+    return dict(cpu=cpu, cpu_cores=cpu_base, cpu_pct=cap, ram=ram, shares=shares, io=io, boosted=bool(b), source=b["source"] if b else "", expires=b["expires"] if b else None,
+                sig="%s/%s/%s/%s/%s" % (cpu, cap, ram, shares, io))
+
+def boost_state(db, s):
+    st = core.get_settings(db); free = st.get("paid_mode") != "1"; e = effective(db, s)
+    return dict(available=free and st.get("boost_on") == "1" and s["type"] != "vm", cost=geti(st, "boost_bolts"), hours=geti(st, "boost_hours"), cpu_add=geti(st, "boost_cpu"), ram_add=geti(st, "boost_ram"),
+                perk=st.get("booster_perk") == "1", active=e["boosted"], source=e["source"], expires=e["expires"], cpu=e["cpu"], cpu_pct=e["cpu_pct"], ram=e["ram"], plan_cpu=int(s["cpu"]), plan_ram=int(s["ram"]))
+
+def boost_buy(db, uid, sid):
+    st = core.get_settings(db)
+    if st.get("paid_mode") == "1" or st.get("boost_on") != "1": raise OpError("Boost is not available", 404)
+    cost, hours = geti(st, "boost_bolts"), max(1, geti(st, "boost_hours")); t = now()
+    with tx(db):
+        s = db.execute("SELECT * FROM servers WHERE id=? AND user_id=? AND deleted=0", (sid, uid)).fetchone()
+        if not s: raise OpError("Server not found", 404)
+        if s["type"] == "vm": raise OpError("Boost works on container VPS only")
+        if s["status"] not in ("running", "stopped"): raise OpError("Wait until the VPS finished its current task")
+        if db.execute("SELECT 1 FROM boosts WHERE server_id=? AND expires>?", (sid, t)).fetchone(): raise OpError("A boost is already active on this VPS")
+        try: add_bolts(db, uid, -cost, "VPS boost #%d (%dh)" % (sid, hours), ref="boost:%d" % sid)
+        except Insufficient: raise OpError("Not enough BOLTs - a boost costs %d" % cost, 402)
+        db.execute("INSERT INTO boosts(server_id,user_id,cost,cpu_add,ram_add,starts,expires) VALUES(?,?,?,?,?,?,?)", (sid, uid, cost, geti(st, "boost_cpu"), geti(st, "boost_ram"), t, t + hours * 3600))
+        audit(db, uid, "server.boost", sid, "%d BOLTs, %dh" % (cost, hours))
+    return boost_state(db, db.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone())

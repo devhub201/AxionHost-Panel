@@ -18,7 +18,7 @@ DEFAULT_CONFIG = {
 DEFAULT_SETTINGS = {
     "site_name": "AxionHost", "discord_invite": "", "announcement": "",
     "maintenance": "0", "registration_open": "1", "email_signup": "1",
-    "bolts_per_invite": "200", "referral_new": "25", "referral_reward": "100", "referral_max": "50", "snapshots_per_server": "2", "ports_per_server": "3", "port_range": "30000-39999", "abuse_cpu_pct": "95", "block_smtp": "1", "abuse_minutes": "20", "abuse_action": "alert", "node_disk_alert_pct": "10", "node_load_factor": "1.5", "daily_bolts": "50", "booster_bonus": "500",
+    "bolts_per_invite": "200", "referral_new": "25", "referral_reward": "100", "referral_max": "50", "snapshots_per_server": "2", "ports_per_server": "3", "port_range": "30000-39999", "abuse_cpu_pct": "95", "block_smtp": "1", "abuse_minutes": "20", "abuse_action": "alert", "node_disk_alert_pct": "10", "node_load_factor": "1.5", "daily_bolts": "50", "booster_bonus": "500", "boost_on": "1", "boost_bolts": "150", "boost_hours": "24", "boost_cpu": "1", "boost_ram": "1", "booster_perk": "1", "free_cpu_pct": "60", "free_cpu_shares": "512", "free_io_weight": "300",
     "paid_mode": "1", "nested_virt": "1", "signup_bonus": "0", "max_servers_per_user": "3", "grace_days": "3",
     "delete_after_days": "7", "billing_days": "30", "refund_on_fail": "1",
     "min_password": "8", "invite_min_age_days": "3", "maintenance_pages": "", "maintenance_msg": "",
@@ -90,6 +90,8 @@ CREATE TABLE IF NOT EXISTS port_forwards(id INTEGER PRIMARY KEY AUTOINCREMENT, s
 CREATE TABLE IF NOT EXISTS ips(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER NOT NULL, ip TEXT NOT NULL UNIQUE, server_id INTEGER, note TEXT DEFAULT '',
   bound INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ok', created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_ips_node ON ips(node_id, server_id);
+CREATE TABLE IF NOT EXISTS boosts(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, user_id INTEGER NOT NULL, cost INTEGER NOT NULL DEFAULT 0, cpu_add INTEGER NOT NULL DEFAULT 0, ram_add INTEGER NOT NULL DEFAULT 0, starts INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ping_hist(node_id INTEGER NOT NULL, t INTEGER NOT NULL, ms REAL, PRIMARY KEY(node_id,t));
 CREATE TABLE IF NOT EXISTS status_hist(node_id INTEGER NOT NULL, t INTEGER NOT NULL, up INTEGER NOT NULL, PRIMARY KEY(node_id,t));
 CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', server_id INTEGER, created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ticket_msgs(id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL, user_id INTEGER NOT NULL, staff INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, created INTEGER NOT NULL);
@@ -142,9 +144,9 @@ def init_db(db):
     for tbl, add in (("nodes", (("listen", "TEXT NOT NULL DEFAULT '0.0.0.0'"), ("transport", "TEXT NOT NULL DEFAULT 'local'"), ("ssh_host", "TEXT DEFAULT ''"), ("ssh_port", "INTEGER DEFAULT 22"),
                                   ("ssh_user", "TEXT DEFAULT 'root'"), ("ssh_pass_enc", "TEXT DEFAULT ''"), ("direct_ssh", "INTEGER NOT NULL DEFAULT 1"), ("cpu_total", "INTEGER"), ("ram_total", "INTEGER"),
                                   ("disk_total", "INTEGER"), ("disk_free", "INTEGER"), ("load1", "REAL"), ("health", "TEXT NOT NULL DEFAULT 'unknown'"), ("health_note", "TEXT DEFAULT ''"), ("seen_at", "INTEGER DEFAULT 0"))),
-                     ("servers", (("cpu_pct", "REAL"), ("mem_used", "INTEGER"), ("stat_at", "INTEGER"), ("abuse_streak", "INTEGER NOT NULL DEFAULT 0"), ("abuse_flag", "INTEGER NOT NULL DEFAULT 0"), ("prov_step", "INTEGER"))),
-                     ("users", (("ref_code", "TEXT"), ("referred_by", "INTEGER"), ("ref_paid", "INTEGER NOT NULL DEFAULT 0"))),
-                     ("nodes", (("alert_state", "TEXT NOT NULL DEFAULT ''"), ("key_auth", "INTEGER NOT NULL DEFAULT 0"), ("enroll_id", "TEXT DEFAULT ''"), ("enroll_hash", "TEXT DEFAULT ''"), ("enroll_expires", "INTEGER DEFAULT 0"), ("engine", "TEXT DEFAULT ''"), ("enroll_state", "TEXT DEFAULT ''")))):
+                     ("servers", (("cpu_pct", "REAL"), ("mem_used", "INTEGER"), ("stat_at", "INTEGER"), ("abuse_streak", "INTEGER NOT NULL DEFAULT 0"), ("abuse_flag", "INTEGER NOT NULL DEFAULT 0"), ("prov_step", "INTEGER"), ("perf_sig", "TEXT DEFAULT ''"), ("nested_state", "TEXT DEFAULT ''"))),
+                     ("users", (("ref_code", "TEXT"), ("referred_by", "INTEGER"), ("ref_paid", "INTEGER NOT NULL DEFAULT 0"), ("discord_boosting", "INTEGER NOT NULL DEFAULT 0"))),
+                     ("nodes", (("alert_state", "TEXT NOT NULL DEFAULT ''"), ("key_auth", "INTEGER NOT NULL DEFAULT 0"), ("enroll_id", "TEXT DEFAULT ''"), ("enroll_hash", "TEXT DEFAULT ''"), ("enroll_expires", "INTEGER DEFAULT 0"), ("engine", "TEXT DEFAULT ''"), ("enroll_state", "TEXT DEFAULT ''"), ("ping_ms", "REAL")))):
         have = {r[1] for r in db.execute("PRAGMA table_info(%s)" % tbl)}
         for col, typ in add:
             if col not in have: db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tbl, col, typ))

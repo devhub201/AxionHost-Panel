@@ -4,7 +4,7 @@ from functools import wraps
 import requests
 from flask import Flask, g, jsonify, make_response, redirect, render_template, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-import core, nodes as nodemod, ops, term
+import core, theme_free, nodes as nodemod, ops, term
 from core import (now, tx, add_bolts, audit, geti, Insufficient, hash_password, verify_password, enc, dec, sha,
                   EMAIL_RE, NAME_RE, IMG_RE, REMOTE_RE)
 
@@ -102,6 +102,7 @@ def create_app(cfg=None, http=None):
         pip = db.execute("SELECT ip FROM ips WHERE server_id=? AND state='ok'", (r["id"],)).fetchone()
         d["public_ip"] = pip["ip"] if pip else ""
         if pip: d["ssh"] = "ssh root@%s" % pip["ip"]
+        eff = ops.effective(db, r); d["perf"] = dict(cpu=eff["cpu"], cpu_pct=eff["cpu_pct"], ram=eff["ram"], boosted=eff["boosted"], source=eff["source"], expires=eff["expires"])
         d["usage"] = dict(cpu_pct=r["cpu_pct"], mem_used=r["mem_used"], at=r["stat_at"]) if r["status"] == "running" and r["stat_at"] else None
         return d
 
@@ -131,6 +132,14 @@ def create_app(cfg=None, http=None):
         resp.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://cdn.discordapp.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         if cfg["cookie_secure"]: resp.headers["Strict-Transport-Security"] = "max-age=31536000"
         if request.path.startswith("/api/"): resp.headers["Cache-Control"] = "no-store"
+        elif request.path.startswith("/static/") and request.path.endswith((".css", ".js", ".svg")) and resp.status_code == 200 and not core.paid_mode(db):
+            fp = os.path.join(app.static_folder, request.path[len("/static/"):])      # free panel = blue/green skin, same files
+            try:
+                resp.direct_passthrough = False; resp.set_data(theme_free.themed(request.path, resp.get_data(), os.path.getmtime(fp)))
+                resp.headers["Cache-Control"] = "no-cache"; resp.headers.pop("ETag", None); resp.headers.pop("Last-Modified", None)
+            except OSError: pass
+        elif resp.mimetype == "text/html" and resp.status_code == 200 and not core.paid_mode(db) and not resp.direct_passthrough:
+            resp.set_data(theme_free.convert(resp.get_data(as_text=True)))      # inline logo gradient
         return resp
 
     # ---------------- pages ----------------
@@ -373,7 +382,11 @@ def create_app(cfg=None, http=None):
             for i in range(48):                                    # last 24h in 30-min buckets, oldest first
                 lo = t - 86400 + i * 1800; r = [x["up"] for x in rows if lo <= x["t"] < lo + 1800]
                 bars.append(None if not r else round(sum(r) / len(r), 2))
-            out.append(dict(name=n["name"], location=n["location"], flag=n["flag"], up=n["health"] != "offline", health=n["health"] or "unknown", day=pct(86400), month=pct(30 * 86400), bars=bars,
+            pr = db.execute("SELECT t,ms FROM ping_hist WHERE node_id=? AND t>=?", (n["id"], t - 86400)).fetchall(); pings = []
+            for i in range(48):
+                lo = t - 86400 + i * 1800; r = [x["ms"] for x in pr if lo <= x["t"] < lo + 1800 and x["ms"] is not None]
+                pings.append(round(sum(r) / len(r), 1) if r else None)
+            out.append(dict(ping=n["ping_ms"], pings=pings, name=n["name"], location=n["location"], flag=n["flag"], up=n["health"] != "offline", health=n["health"] or "unknown", day=pct(86400), month=pct(30 * 86400), bars=bars,
                             servers=db.execute("SELECT COUNT(*) FROM servers WHERE node_id=? AND deleted=0 AND status='running'", (n["id"],)).fetchone()[0]))
         return dict(nodes=out, all_up=all(x["up"] for x in out) if out else True, running=sum(x["servers"] for x in out), at=t)
 
@@ -405,7 +418,7 @@ def create_app(cfg=None, http=None):
         nodes = []
         for n in db.execute("SELECT * FROM nodes WHERE enabled=1"):
             c = db.execute("SELECT COUNT(*) FROM servers WHERE node_id=? AND deleted=0", (n["id"],)).fetchone()[0]
-            nodes.append(dict(id=n["id"], name=n["name"], location=n["location"], flag=n["flag"], full=c >= n["max_servers"] or n["health"] == "offline", offline=n["health"] == "offline", load=c, cap=n["max_servers"]))
+            nodes.append(dict(id=n["id"], name=n["name"], location=n["location"], flag=n["flag"], full=c >= n["max_servers"] or n["health"] == "offline", offline=n["health"] == "offline", load=c, cap=n["max_servers"], ping=n["ping_ms"]))
         if len(nodes) > 1: nodes.insert(0, dict(id="auto", name="Auto (best)", location="We pick the least loaded", flag="✨", full=all(x["full"] for x in nodes), offline=False, load=0, cap=0))
         imgs = [dict(key=i["key"], label=i["label"]) for i in db.execute("SELECT * FROM images WHERE enabled=1 ORDER BY sort")]
         return ok(plans=plans, nodes=nodes, images=imgs, bolts=current()["bolts"], bpi=geti(S(), "bolts_per_invite"))
@@ -438,7 +451,17 @@ def create_app(cfg=None, http=None):
         n = db.execute("SELECT host,flag,name FROM nodes WHERE id=?", (r["node_id"],)).fetchone(); s = S()
         return ok(host=(n and n["host"]) or "", snapshots=[dict(id=x["id"], name=x["name"], status=x["status"], size=x["size"], created=x["created"], note=x["note"]) for x in db.execute("SELECT * FROM snapshots WHERE server_id=? ORDER BY id DESC", (sid,))],
                   ports=[dict(id=x["id"], public=x["public_port"], target=x["target_port"], proto=x["proto"], status=x["status"]) for x in db.execute("SELECT * FROM port_forwards WHERE server_id=? ORDER BY id", (sid,))],
-                  limits=dict(snapshots=geti(s, "snapshots_per_server"), ports=geti(s, "ports_per_server")))
+                  limits=dict(snapshots=geti(s, "snapshots_per_server"), ports=geti(s, "ports_per_server")), boost=ops.boost_state(db, r), ping=node_ping(r["node_id"]), nested=r["nested_state"] or "")
+
+    def node_ping(nid, mins=60):
+        n = db.execute("SELECT ping_ms,health,seen_at FROM nodes WHERE id=?", (nid,)).fetchone()
+        if not n: return None
+        pts = [dict(t=x["t"], ms=x["ms"]) for x in db.execute("SELECT t,ms FROM ping_hist WHERE node_id=? AND t>=? ORDER BY t", (nid, now() - mins * 60))]
+        return dict(ms=n["ping_ms"], up=n["health"] != "offline", points=pts)
+
+    @app.post("/api/servers/<int:sid>/boost")
+    @api(rate=(6, 300))
+    def server_boost(sid): return run(lambda: dict(boost=ops.boost_buy(db, current()["id"], sid)))
 
     @app.post("/api/servers/<int:sid>/snapshots")
     @api(rate=(10, 300))
@@ -473,7 +496,7 @@ def create_app(cfg=None, http=None):
         for i in range(0, len(rows), step):
             ch = rows[i:i + step]; cp = [x["cpu"] for x in ch if x["cpu"] is not None]; mm = [x["mem"] for x in ch if x["mem"] is not None]
             pts.append(dict(t=ch[0]["t"], cpu=round(sum(cp) / len(cp), 1) if cp else None, mem=int(sum(mm) / len(mm)) if mm else None))
-        return ok(points=pts, ram=int(r["ram"]) * 1073741824, minutes=mins)
+        return ok(points=pts, ram=ops.effective(db, r)["ram"] * 1073741824, minutes=mins)
 
     @app.post("/api/servers/<int:sid>/tools")
     @api(rate=(20, 60))

@@ -108,8 +108,50 @@ def container_ip(n):
 
 
 NESTING_CONF = "/usr/share/lxc/config/nesting.conf"
+NESTING_FALLBACK = "/etc/axion/nesting.conf"          # used when the distro's lxc package ships no nesting.conf
+NESTING_TEXT = "lxc.apparmor.profile = unconfined\nlxc.apparmor.allow_nesting = 1\nlxc.mount.auto = proc:rw sys:rw cgroup:rw\nlxc.cap.drop =\n"
+
+def nesting_conf():
+    """Path of an lxc include that allows containers inside this container; created if the distro has none (was silently skipped before)."""
+    if os.path.exists(NESTING_CONF): return NESTING_CONF
+    if not os.path.exists(NESTING_FALLBACK):
+        os.makedirs(os.path.dirname(NESTING_FALLBACK), exist_ok=True)
+        with open(NESTING_FALLBACK, "w") as f: f.write(NESTING_TEXT)
+    return NESTING_FALLBACK
 CHAR_DEVS = {"/dev/kvm": "10:232", "/dev/net/tun": "10:200", "/dev/vhost-net": "10:238"}   # the only devices a VPS may be given
 
+
+def cpu_max(lim):
+    """cgroup2 cpu.max: N cores x the allowed share (free-panel VPS run at a medium share until boosted)."""
+    return "%d 100000" % max(10000, int(int(lim["cpu"]) * min(100, int(lim.get("cpu_pct") or 100)) * 1000))
+
+def inside_has(n, dev):
+    return run(["lxc-attach", "-n", n, "--", "test", "-c", dev], timeout=15).returncode == 0
+
+def live_device(n, dev):
+    """Hand a device to a RUNNING container now (the config block only applies on the next start). Returns True when it is there afterwards."""
+    if status(n) != "RUNNING": return False
+    if inside_has(n, dev): return True
+    if dev in CHAR_DEVS and os.path.exists(dev):
+        run(["lxc-cgroup", "-n", n, "devices.allow", "c %s rwm" % CHAR_DEVS[dev]], timeout=10)
+        if shutil.which("lxc-device"): run(["lxc-device", "-n", n, "add", dev], timeout=20)
+    return inside_has(n, dev)
+
+def cmd_nested(a):
+    """axlxc nested NAME -> JSON facts about KVM / nesting for that container (what the panel shows and self-heals)."""
+    n = name_of(a[0]); st = load_state(n); want = st.get("chardevs", [])
+    out = {"host_kvm": os.path.exists("/dev/kvm"), "wants_kvm": "/dev/kvm" in want, "nesting": bool(st.get("nesting")), "running": status(n) == "RUNNING"}
+    if out["running"]:
+        out["kvm_inside"] = inside_has(n, "/dev/kvm")
+        if out["host_kvm"] and out["wants_kvm"] and not out["kvm_inside"]: out["kvm_inside"] = live_device(n, "/dev/kvm")
+    print(json.dumps(out))
+
+def live_limits(n, st):
+    """Apply changed limits to a RUNNING container right now (the config block only takes effect on the next start). Best effort."""
+    lim = st.get("limits", {})
+    if run(["lxc-info", "-n", n, "-s"], timeout=10).stdout.find("RUNNING") < 0: return
+    for key, val in (("memory.max", lim.get("memory")), ("cpu.max", cpu_max(lim) if lim.get("cpu") else None), ("cpu.weight", lim.get("cpu_weight")), ("io.weight", ("default %d" % lim["io_weight"]) if lim.get("io_weight") else None)):
+        if val: run(["lxc-cgroup", "-n", n, key, str(val)], timeout=10)
 
 # ---------------------------------------------------------------- config file block
 def write_block(n, st):
@@ -122,9 +164,11 @@ def write_block(n, st):
     if lim.get("memory"):
         lines += ["lxc.cgroup2.memory.max = %d" % lim["memory"], "lxc.cgroup2.memory.swap.max = 0"]
     if lim.get("cpu"):
-        lines += ["lxc.cgroup2.cpu.max = %d 100000" % (int(lim["cpu"]) * 100000)]
-    if st.get("nesting") and os.path.exists(NESTING_CONF):
-        lines.append("lxc.include = " + NESTING_CONF)                                # containers (and docker) inside this container
+        lines += ["lxc.cgroup2.cpu.max = %s" % cpu_max(lim)]
+    if lim.get("cpu_weight"): lines.append("lxc.cgroup2.cpu.weight = %d" % lim["cpu_weight"])
+    if lim.get("io_weight"): lines.append("lxc.cgroup2.io.weight = default %d" % lim["io_weight"])
+    if st.get("nesting"):
+        lines.append("lxc.include = " + nesting_conf())                                # containers (and docker) inside this container
     for dev in st.get("chardevs", []):
         if dev in CHAR_DEVS:
             lines += ["lxc.cgroup2.devices.allow = c %s rwm" % CHAR_DEVS[dev], "lxc.mount.entry = %s %s none bind,create=file 0 0" % (dev, dev[1:])]
@@ -137,7 +181,7 @@ def strip_limits(n):
     path = cfg_path(n)
     with open(path) as f:
         text = f.read()
-    text = re.sub(r"^lxc\.cgroup2\.(memory|cpu)\.[a-z.]+ = .*\n", "", text, flags=re.M)
+    text = re.sub(r"^lxc\.cgroup2\.(memory|cpu|io)\.[a-z.]+ = .*\n", "", text, flags=re.M)
     with open(path, "w") as f:
         f.write(text)
 
@@ -287,11 +331,17 @@ def cmd_config(a):
             st["limits"]["cpu"] = max(1, int(val))
         elif key == "security.nesting":
             st["nesting"] = str(val).lower() in ("true", "1", "yes"); save_state(n, st); write_block(n, st); return
+        elif key == "limits.cpu.allowance":
+            st["limits"]["cpu_pct"] = max(5, min(100, int(str(val).rstrip("%"))))
+        elif key == "limits.cpu.priority":
+            st["limits"]["cpu_weight"] = max(1, min(10000, int(val) * 20 + 1)) if int(val) else 100       # 0..10 -> cgroup cpu.weight
+        elif key == "limits.disk.priority":
+            st["limits"]["io_weight"] = max(1, min(10000, int(val) * 100)) if int(val) else 100
         elif key.startswith("security.") or key == "limits.memory.swap":
             return                                                                      # accepted, nothing to do on plain LXC (swap is already off)
         else:
             raise Fail("unsupported setting %s" % key)
-        save_state(n, st); write_block(n, st); return
+        save_state(n, st); write_block(n, st); live_limits(n, st); return
     if a and a[0] == "device" and len(a) >= 3:
         verb, n = a[1], name_of(a[2])
         st = load_state(n)
@@ -307,7 +357,7 @@ def cmd_config(a):
                 raise Fail("device not allowed")
             st.setdefault("chardevs", [])
             if src not in st["chardevs"]: st["chardevs"].append(src)
-            save_state(n, st); write_block(n, st); return
+            save_state(n, st); write_block(n, st); live_device(n, src); return
         if verb == "add" and len(a) >= 7 and a[4] == "proxy":
             dev = a[3]
             if not DEV_RE.match(dev):
@@ -520,6 +570,8 @@ def main(argv):
         cmd_list()
     elif c == "query":
         cmd_query(a[0])
+    elif c == "nested":
+        cmd_nested(a)
     elif c == "proxies-sync":
         sync_proxies()
     else:

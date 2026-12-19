@@ -9,7 +9,7 @@ def ck(n, c, x=""):
     if c: P += 1
     else: F += 1; print("FAIL", n, x)
 d = tempfile.mkdtemp(); cfg = core.load_config(os.path.join(d, "n.json")); cfg.update(db_path=os.path.join(d, "p.db"), base_url="http://localhost", backend="docker")
-a = appmod.create_app(cfg); db = a.db; GB = 10 ** 9; t = int(time.time())
+a = appmod.create_app(cfg); db = a.db; db.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('free_cpu_pct','100')"); GB = 10 ** 9; t = int(time.time())
 ck("worker image mapping", [worker.docker_image(x) for x in ("ubuntu:22.04", "images:debian/12", "images:alpine/3.20", "images:almalinux/9", "local:foo")] == ["ubuntu:22.04", "debian:12", "alpine:3.20", "almalinux:9", "foo"])
 ck("mapped images pass validation", all(core.DOCKER_IMG_RE.match(worker.docker_image(x[2])) for x in core.SEED_IMAGES))
 db.execute("INSERT INTO users(username,email,pw_hash,bolts,created_at) VALUES('u','u@x.com',?,100000,?)", (core.hash_password("password123"), t))

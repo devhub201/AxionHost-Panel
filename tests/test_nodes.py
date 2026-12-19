@@ -39,7 +39,7 @@ esac
 exit 0''')
 os.environ["PATH"] = bind + ":" + os.environ["PATH"]
 d = tempfile.mkdtemp(); cfg = core.load_config(os.path.join(d, "n.json")); cfg.update(db_path=os.path.join(d, "p.db"), base_url="http://localhost", backend="docker")
-a = appmod.create_app(cfg); db = a.db; t = int(time.time()); B = "http://localhost"
+a = appmod.create_app(cfg); db = a.db; db.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('free_cpu_pct','100')"); t = int(time.time()); B = "http://localhost"
 db.execute("INSERT INTO users(username,email,pw_hash,bolts,role,created_at) VALUES('adm','a@x.com',?,100000,'admin',?)", (core.hash_password("password123"), t))
 db.execute("INSERT INTO users(username,email,pw_hash,bolts,created_at) VALUES('usr','u@x.com',?,100000,?)", (core.hash_password("password123"), t))
 class CC:
