@@ -185,7 +185,7 @@ class Worker(qemu_vm.QemuMixin):
     def __init__(self, cfg, db=None, run=real_run, sleep=time.sleep):
         self.cfg, self.run, self.sleep = cfg, run, sleep
         self.db = db or core.connect(cfg["db_path"]); core.init_db(self.db)
-        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0, abuse=0)
+        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0, abuse=0, perf=0, nested=0)
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}

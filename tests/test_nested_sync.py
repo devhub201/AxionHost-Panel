@@ -44,4 +44,8 @@ def run_lxc(args, input=None, timeout=0):
 w = worker.Worker(cfg, db=db, run=run_lxc, sleep=lambda x: None); w.docker_mode = False
 w.sync_nested(); ck("axlxc: attaches /dev/kvm live -> fixed", db.execute("SELECT nested_state FROM servers WHERE id=?", (sid,)).fetchone()[0] == "fixed", calls[-4:])
 ck("device add was issued", any("unix-char" in c for c in calls))
+# the worker loop must survive a full tick (a missing schedule key once killed every sync)
+cfg, db, uid, nid = mk(); w = worker.Worker(cfg, db=db, run=lambda a, input=None, timeout=0: (0, ""), sleep=lambda x: None)
+try: w.tick(); w.last = {k: 0 for k in w.last}; w.tick(); ck("tick runs every scheduled sync", True)
+except Exception as e: ck("tick runs every scheduled sync", False, repr(e))
 print("nested sync tests: %d passed, %d failed" % (P, F)); sys.exit(1 if F else 0)
