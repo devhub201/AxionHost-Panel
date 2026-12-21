@@ -39,6 +39,7 @@
 #sv[data-tab=network] [data-pane]:not([data-pane~=network]){display:none}
 #sv[data-tab=tools] [data-pane]:not([data-pane~=tools]){display:none}
 #sv[data-tab=settings] [data-pane]:not([data-pane~=settings]){display:none}
+#sv[data-tab=apps] [data-pane]:not([data-pane~=apps]){display:none}
 #sv:not([data-tab=overview]) .sgrid{display:block;max-width:900px}#sv:not([data-tab=overview]) .sgrid>div{display:block}
 #sv[data-tab=settings] .sgrid>div>[data-pane~=settings],#sv[data-tab=network] .sgrid>div>[data-pane~=network]{margin-bottom:16px}
 .xt-note{color:#8d867a;font-size:13px}

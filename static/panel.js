@@ -88,7 +88,7 @@ P.deploy = () => {
 
 P.server = () => {
   const sid = $("#sv").dataset.sid, V = $("#sv"); let me = null, timer;
-  const PAID = !!window.PAID, TABS = [["overview", "Overview"], ["console", "Console"], ["network", "Network & snapshots"], ["tools", "Tools"], ["apps", "Apps"], ["settings", "Settings"]];
+  const PAID = !!window.PAID, TABS = [["overview", "Overview"], ["network", "Network & snapshots"], ["tools", "Tools"], ["apps", "Apps"], ["settings", "Settings"]];
   let tab = (location.hash || "").slice(1); if (!TABS.some(t => t[0] === tab)) tab = "overview";
   const setTab = t => { tab = t; V.dataset.tab = t; history.replaceState(null, "", "#" + t); $$(".vtabs a").forEach(a => a.classList.toggle("on", a.dataset.tab === t)); window.dispatchEvent(new Event("resize")); };
   window.AXT && AXT.init(sid, () => setTimeout(load, 400));
@@ -108,12 +108,12 @@ P.server = () => {
     <div class="sp-tiles" data-pane="overview"><div class="tile"><div class="l">CPU</div><b>${s.cpu}<small>vCPU</small></b><div class="s">dedicated limit</div></div><div class="tile"><div class="l">Memory</div><b>${s.ram}<small>GB</small></b><div class="s">RAM, no swap</div></div>
       <div class="tile"><div class="l">Storage</div><b>${s.disk}<small>GB</small></b><div class="s">${s.disk_info && s.disk_info.available ? s.disk_info.pct + "% used" : "SSD"}</div></div>${PAID ? `<div class="tile"><div class="l">Expires</div><b style="font-size:20px">${dday(s.expires_at)}</b><div class="s">${left(s.expires_at)}</div></div>` : `<div class="tile"><div class="l">Price</div><b>${num(s.price)}<small>BOLTs</small></b><div class="s">per 30 days</div></div>`}</div>
     <div class="sgrid"><div>
-      <div id="tslot" data-pane="console"></div><div id="uslot" data-pane="overview"></div><div id="bslot" data-pane="overview"></div><div id="gslot" data-pane="overview"></div><div id="xslot" data-pane="network"></div><div id="tools" data-pane="tools"></div><div id="aslot" data-pane="apps"></div>
+      <div id="uslot" data-pane="overview"></div><div id="bslot" data-pane="overview"></div><div id="gslot" data-pane="overview"></div><div id="xslot" data-pane="network"></div><div id="tools" data-pane="tools"></div><div id="aslot" data-pane="apps"></div>
       <div data-pane="overview">${diskCard(s.disk_info)}</div>
       ${r.jobs.length ? `<div class="card" data-pane="overview"><h3>Recent activity</h3><div class="tl" style="margin-top:8px">${r.jobs.slice(0, 8).map(j => `<div class="${esc(j.status)}"><i></i><span>${esc(j.action)}${j.status === "failed" ? ' <span class="sub">— ' + esc(j.result) + "</span>" : ""}</span><em>${esc(j.status)} • ${dt(j.created)}</em></div>`).join("")}</div></div>` : ""}
     </div><div>
-      <div class="card" data-pane="overview console"><h3>Connect</h3><div class="d">Log in as <b>root</b>.</div><div class="conn">
-        ${s.ssh ? crow("SSH", s.ssh, "cp") + crow("Host", s.public_ip || nd.host || "-") + crow("Port", s.public_ip ? "22" : String(s.ssh_port || "-")) : (s.direct_ssh === false ? '<div class="sub">Direct SSH ports are not open on this node. Use the browser terminal, or start Pinggy / SSHX below.</div>' : "")}
+      <div class="card" data-pane="overview"><h3>Connect</h3><div class="d">Log in as <b>root</b>.</div><div class="conn">
+        ${s.ssh ? crow("SSH", s.ssh, "cp") + crow("Host", s.public_ip || nd.host || "-") + crow("Port", s.public_ip ? "22" : String(s.ssh_port || "-")) : (s.direct_ssh === false ? '<div class="sub">Direct SSH ports are not open on this node. Start Pinggy or SSHX below.</div>' : "")}
         ${crow("User", "root")}</div></div>
       ${PAID ? `<div class="card" data-pane="overview"><h3>Expiry</h3><div class="d">Your VPS is managed by AxionHost. Need more time or a bigger plan? <a href="/support" style="color:var(--g2,#e8b84a)">Open a ticket</a>.</div><div class="exp ${daysLeft < 3 ? "low" : ""}"><i style="width:${pctLeft}%"></i></div><div class="row sp"><span class="sub">Expires ${dt(s.expires_at)}</span><b>${left(s.expires_at)}</b></div></div>` : ""}
       ${PAID ? "" : `<div class="card" data-pane="overview"><h3>Billing</h3><div class="d">${num(s.price)} BOLTs every 30 days.</div><div class="exp ${daysLeft < 3 ? "low" : ""}"><i style="width:${pctLeft}%"></i></div><div class="row sp"><span class="sub">${dt(s.expires_at)}</span><b>${left(s.expires_at)}</b></div>
