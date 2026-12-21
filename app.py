@@ -1002,7 +1002,7 @@ def create_app(cfg=None, http=None):
         except Exception as x: rc, out = 1, str(x)
         if rc != 0:
             db.execute("UPDATE nodes SET health_note=?,enroll_state='unreachable' WHERE id=?", ("Panel could not reach the node over SSH: " + out[-160:], n["id"]))
-            return err("The panel could not connect to %s:%d over SSH (%s). Open that TCP port to the panel's IP and run the installer again." % (host, port, out[-120:] or "no answer"), 502)
+            return err("The panel could not connect to %s:%d over SSH (%s). Open that TCP port to the panel's IP and run the installer again." % (host, port, out[-120:] or "no answer"), 422)
         h = nodemod.parse_health(out); engine_ok = dict(docker=h["docker"], lxd=h["lxd"], lxc=h["lxd"], qemu=h["qemu"])[eng]
         db.execute("UPDATE nodes SET host=?,ssh_host=?,ssh_port=?,ssh_user='root',transport='ssh',key_auth=1,enabled=?,health=?,health_note=?,cpu_total=?,ram_total=?,disk_total=?,disk_free=?,load1=?,seen_at=?,engine=?,enroll_id='',enroll_hash='',enroll_state='connected' WHERE id=?",
                    (n["host"] or host, host, port, 1 if engine_ok else 0, "online" if engine_ok else "offline", "" if engine_ok else "%s is not ready on the node" % eng, h["cpu_total"], h["ram_total"], h["disk_total"], h["disk_free"], h["load1"], now(), eng, n["id"]))
