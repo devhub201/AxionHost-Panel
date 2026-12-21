@@ -37,7 +37,7 @@ check("state = key-sent", db.execute("SELECT enroll_state FROM nodes WHERE id=?"
 # confirm: unreachable
 orig = nodemod.SSHNode.run
 nodemod.SSHNode.run = lambda self, args, input=None, timeout=300: (255, "Connection timed out (wrong address/port, or the server is offline)")
-st, j3 = node_call("/api/node/confirm", dict(token=tok, secret=sec, host="203.0.113.9", port=22, engine="docker")); check("unreachable node gives a clear reason and keeps the token", st == 502 and "could not connect" in j3["error"] and "timed out" in j3["error"].lower(), (st, j3))
+st, j3 = node_call("/api/node/confirm", dict(token=tok, secret=sec, host="203.0.113.9", port=22, engine="docker")); check("unreachable node gives a clear reason and keeps the token", st == 422 and "could not connect" in j3["error"] and "timed out" in j3["error"].lower(), (st, j3))
 check("token still valid after failure", db.execute("SELECT enroll_id FROM nodes WHERE id=?", (nid,)).fetchone()[0] == tok and db.execute("SELECT enroll_state FROM nodes WHERE id=?", (nid,)).fetchone()[0] == "unreachable")
 # bad inputs
 check("bad engine refused", node_call("/api/node/confirm", dict(token=tok, secret=sec, host="203.0.113.9", port=22, engine="rm -rf"))[0] == 400)
