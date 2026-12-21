@@ -185,7 +185,7 @@ class Worker(qemu_vm.QemuMixin):
     def __init__(self, cfg, db=None, run=real_run, sleep=time.sleep):
         self.cfg, self.run, self.sleep = cfg, run, sleep
         self.db = db or core.connect(cfg["db_path"]); core.init_db(self.db)
-        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0, abuse=0, perf=0, nested=0)
+        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0, abuse=0, perf=0, nested=0, apps=0)
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}
@@ -728,6 +728,98 @@ class Worker(qemu_vm.QemuMixin):
             log.warning("nested check for %s failed: %s", r["container"], e)
         return "restart"
 
+    # ---------------- one-click apps ----------------
+    def app_fail(self, tid, msg):
+        self.db.execute("UPDATE app_tasks SET status='failed',error=?,params_enc='',updated=? WHERE id=?", (str(msg)[:300], now(), tid))
+
+    def job_app(self, s, p):
+        t = self.db.execute("SELECT * FROM app_tasks WHERE id=?", (p.get("task"),)).fetchone()
+        if not t or t["status"] != "queued": return "skipped"
+        try: return self.app_launch(s, t)
+        except Exception as e:
+            self.app_fail(t["id"], e); raise
+
+    def app_launch(self, s, t):
+        import apps_catalog as ac, secrets as _sec
+        a = ac.BY_ID.get(t["app"])
+        if not a: raise JobError("unknown app")
+        data = json.loads(dec(self.cfg["secret_key"], t["params_enc"])) if t["params_enc"] else {"sec": {}, "gen": {}}
+        vals = dict(json.loads(t["params"] or "{}")); vals.update(data.get("sec", {})); vals.update(data.get("gen", {})); vals["task"] = str(t["id"])
+        extra, fwd = "", []
+        if a["id"] == "ptero":
+            extra, fwd, vals = self.ptero_prepare(s, t, vals)
+        d = "/root/.axapp"; tag = "AXEOF" + _sec.token_hex(8); tag2 = "AXEOF" + _sec.token_hex(8); tag3 = "AXEOF" + _sec.token_hex(8)
+        script = a["script"]
+        launch = ["set -e", "D=%s; I=%d" % (d, t["id"]), 'mkdir -p $D; chmod 700 $D; rm -f $D/$I.rc $D/$I.log',
+                  "cat > $D/$I.env <<'%s'\n%s%s" % (tag, ac.env_text(vals), tag),
+                  "cat > $D/$I.sh <<'%s'\n. $D/$I.env\n%s%s" % (tag2, script, tag2),
+                  "chmod 600 $D/$I.env $D/$I.sh"]
+        if extra:
+            launch += ["cat > $D/$I.ptero.env <<'%s'\n%s%s" % (tag3, extra, tag3)]
+            launch += ["cat > $D/$I.ptero.sh <<'%s'\n%s%s" % (tag3 + "S", ac.ptero_script(), tag3 + "S")]
+        launch += ['setsid nohup sh -c "bash $D/$I.sh > $D/$I.log 2>&1; echo \\$? > $D/$I.rc" >/dev/null 2>&1 < /dev/null &', "echo AXSTARTED"]
+        rc, out = self.vexec(s, "\n".join(launch) + "\n", timeout=60)
+        if "AXSTARTED" not in out: raise JobError("Could not start the installer inside the VPS: " + out[-150:])
+        self.db.execute("UPDATE app_tasks SET status='running',progress=3,step='Starting',params_enc='',ports=?,updated=? WHERE id=?", (json.dumps(fwd), now(), t["id"]))
+        return "app started"
+
+    def ptero_prepare(self, s, t, vals):
+        """Pick ports, forward them (public == inner, as the AVM installer expects) and build the installer's env file."""
+        import apps_catalog as ac
+        n = self.db.execute("SELECT * FROM nodes WHERE id=?", (s["node_id"],)).fetchone(); host = (n["host"] if n else "") or ""
+        if not host: raise JobError("This node has no public host set. Ask support to set the node host.")
+        direct = vals.get("mode") == "direct"; panel_pub = None; fwd = []
+        gp = ops._free_ports(self.db, 5)
+        api, sftp, games = (gp[0], gp[1], gp[2:4]) if direct else (8080, 2022, gp[:2])
+        for tgt, pub in [(g, g) for g in games] + ([(api, api), (sftp, sftp)] if direct else []):
+            r = ops.port_add(self.db, s["user_id"], s["id"], tgt, public=pub); fwd.append(dict(target=tgt, public=r["public_port"], scheme="tcp", label="game" if tgt in games else ("wings" if tgt == api else "sftp")))
+        if direct:
+            panel_pub = ops._free_ports(self.db, 1)[0]; r = ops.port_add(self.db, s["user_id"], s["id"], 80, public=panel_pub); fwd.insert(0, dict(target=80, public=panel_pub, scheme="http", label="panel"))
+        opts = {"PANEL_URL": ("http://%s:%d" % (host, panel_pub)) if direct else "https://" + vals.get("panel_domain", ""), "PUBLIC_IP": host, "ADMIN_EMAIL": vals["email"], "ADMIN_USER": vals["username"], "ADMIN_PASS": vals["password"],
+                "TZ_NAME": vals.get("tz", "UTC"), "WANT_WINGS": 1 if vals.get("wings") else 0, "API_PORT": api, "SFTP_PORT": sftp, "GAME_PORTS": " ".join(str(g) for g in games),
+                "NODE_NAME": "AxionHost", "BRAND": "AxionHost", "CF_MODE": 0 if direct else 1, "CF_TOKEN": vals.get("cf_token", ""), "PANEL_DOMAIN": vals.get("panel_domain", ""), "WINGS_DOMAIN": vals.get("wings_domain", "")}
+        if not direct and not (opts["CF_TOKEN"] and opts["PANEL_DOMAIN"] and (opts["WINGS_DOMAIN"] or not opts["WANT_WINGS"])): raise JobError("Cloudflare mode needs the tunnel token and the domains")
+        import shlex
+        return "".join("%s=%s\n" % (k, shlex.quote(str(v))) for k, v in opts.items()), fwd, vals
+
+    def sync_apps(self):
+        for t in self.db.execute("SELECT * FROM app_tasks WHERE status='running'").fetchall():
+            s = self.db.execute("SELECT * FROM servers WHERE id=?", (t["server_id"],)).fetchone()
+            if not s or s["deleted"]: self.app_fail(t["id"], "The VPS was deleted"); continue
+            if now() - t["created"] > ops.APP_TIMEOUT: self.app_fail(t["id"], "Timed out after %d minutes. The VPS log is in /root/.axapp/." % (ops.APP_TIMEOUT // 60)); continue
+            if s["status"] != "running": continue
+            try:
+                self.on(s["node_id"])
+                rc, out = self.vexec(s, 'D=/root/.axapp; I=%d; [ -f $D/$I.log ] && tail -c 9000 $D/$I.log; echo "AXRC=$(cat $D/$I.rc 2>/dev/null || echo run)"' % t["id"], timeout=40)
+            except JobError as e: log.warning("app poll failed: %s", e); continue
+            self.app_apply(s, t, out)
+
+    def app_apply(self, s, t, out):
+        lines = out.splitlines(); code = "run"; prog, step, res, err, keep = t["progress"], t["step"], {}, "", []
+        for l in lines:
+            if l.startswith("AXRC="): code = l[5:].strip()
+            elif l.startswith("AXP "):
+                m = re.match(r"^AXP (\d{1,3}) (.{0,120})$", l)
+                if m: prog, step = min(100, int(m.group(1))), m.group(2)
+            elif l.startswith("AXRES "):
+                k, _, v = l[6:].partition("=")
+                if re.match(r"^[a-z_]{1,24}$", k): res[k] = v[:400]
+            elif l.startswith("AXERR "): err = l[6:][:300]
+            else: keep.append(l)
+        logtxt = "\n".join(keep)[-3500:]
+        if code == "run":
+            self.db.execute("UPDATE app_tasks SET progress=?,step=?,log=?,updated=? WHERE id=?", (max(prog, t["progress"]), step, logtxt, now(), t["id"])); return
+        a = __import__("apps_catalog").BY_ID.get(t["app"]); ports = json.loads(t["ports"] or "[]")
+        self.vexec(s, "rm -f /root/.axapp/%d.env /root/.axapp/%d.ptero.env /root/lc-ptero/env 2>/dev/null; true" % (t["id"], t["id"]), timeout=30)
+        if code == "0":
+            if a and t["app"] != "ptero":
+                for inner, scheme in a["ports"]:
+                    try: r = ops.port_add(self.db, s["user_id"], s["id"], inner); ports.append(dict(target=inner, public=r["public_port"], scheme=scheme, label="web" if scheme != "tcp" else "game"))
+                    except ops.OpError as e: res["note"] = (res.get("note", "") + " Port %d was not forwarded (%s). Add it on the Network tab." % (inner, e)).strip()
+            self.db.execute("UPDATE app_tasks SET status='done',progress=100,step='Done',log=?,result=?,ports=?,error='',updated=? WHERE id=?", (logtxt, json.dumps(res), json.dumps(ports), now(), t["id"]))
+        else:
+            self.db.execute("UPDATE app_tasks SET status='failed',progress=?,step=?,log=?,error=?,result=?,updated=? WHERE id=?", (prog, step, logtxt, err or ("The installer stopped with code %s. See the log." % code), json.dumps(res), now(), t["id"]))
+
     def apply_perf(self, s, eff):
         if self.docker_mode:
             name = self.cname(s); host = self.host_cpus() or eff["cpu"]; cpu = min(eff["cpu"], host)
@@ -945,7 +1037,7 @@ class Worker(qemu_vm.QemuMixin):
 
     def tick(self):
         n = self.process_jobs(); t = now()
-        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("abuse", 60, self.sync_abuse), ("perf", 30, self.sync_perf), ("nested", 120, self.sync_nested), ("stats", 60, self.sync_stats)):
+        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("abuse", 60, self.sync_abuse), ("perf", 30, self.sync_perf), ("nested", 120, self.sync_nested), ("apps", 8, self.sync_apps), ("stats", 60, self.sync_stats)):
             if t - self.last[name] >= every:
                 self.last[name] = t
                 try: fn()

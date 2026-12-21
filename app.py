@@ -459,6 +459,24 @@ def create_app(cfg=None, http=None):
         pts = [dict(t=x["t"], ms=x["ms"]) for x in db.execute("SELECT t,ms FROM ping_hist WHERE node_id=? AND t>=? ORDER BY t", (nid, now() - mins * 60))]
         return dict(ms=n["ping_ms"], up=n["health"] != "offline", points=pts)
 
+    @app.get("/api/servers/<int:sid>/apps")
+    @api(rate=(60, 60))
+    def server_apps(sid):
+        r = own(sid)
+        if not r: return err("Server not found", 404)
+        n = db.execute("SELECT host FROM nodes WHERE id=?", (r["node_id"],)).fetchone()
+        return run(lambda: dict(apps=ops.app_state(db, current()["id"], sid), host=(n and n["host"]) or ""))
+
+    @app.post("/api/servers/<int:sid>/apps")
+    @api(rate=(10, 300))
+    def server_app_install(sid):
+        d = body()
+        return run(lambda: ops.app_install(db, current()["id"], sid, str(d.get("app", "")), d.get("params") if isinstance(d.get("params"), dict) else {}, ip(), cfg["secret_key"]))
+
+    @app.post("/api/servers/<int:sid>/apps/<int:tid>/dismiss")
+    @api(rate=(30, 60))
+    def server_app_dismiss(sid, tid): return run(lambda: ops.app_dismiss(db, current()["id"], sid, tid) or {})
+
     @app.post("/api/servers/<int:sid>/boost")
     @api(rate=(6, 300))
     def server_boost(sid): return run(lambda: dict(boost=ops.boost_buy(db, current()["id"], sid)))

@@ -18,7 +18,7 @@ DEFAULT_CONFIG = {
 DEFAULT_SETTINGS = {
     "site_name": "AxionHost", "discord_invite": "", "announcement": "",
     "maintenance": "0", "registration_open": "1", "email_signup": "1",
-    "bolts_per_invite": "200", "referral_new": "25", "referral_reward": "100", "referral_max": "50", "snapshots_per_server": "2", "ports_per_server": "3", "port_range": "30000-39999", "abuse_cpu_pct": "95", "block_smtp": "1", "abuse_minutes": "20", "abuse_action": "alert", "node_disk_alert_pct": "10", "node_load_factor": "1.5", "daily_bolts": "50", "booster_bonus": "500", "boost_on": "1", "boost_bolts": "150", "boost_hours": "24", "boost_cpu": "1", "boost_ram": "1", "booster_perk": "1", "free_cpu_pct": "60", "free_cpu_shares": "512", "free_io_weight": "300",
+    "bolts_per_invite": "200", "referral_new": "25", "referral_reward": "100", "referral_max": "50", "snapshots_per_server": "2", "ports_per_server": "8", "port_range": "30000-39999", "abuse_cpu_pct": "95", "block_smtp": "1", "abuse_minutes": "20", "abuse_action": "alert", "node_disk_alert_pct": "10", "node_load_factor": "1.5", "daily_bolts": "50", "booster_bonus": "500", "apps_on": "1", "boost_on": "1", "boost_bolts": "150", "boost_hours": "24", "boost_cpu": "1", "boost_ram": "1", "booster_perk": "1", "free_cpu_pct": "60", "free_cpu_shares": "512", "free_io_weight": "300",
     "paid_mode": "1", "nested_virt": "1", "signup_bonus": "0", "max_servers_per_user": "3", "grace_days": "3",
     "delete_after_days": "7", "billing_days": "30", "refund_on_fail": "1",
     "min_password": "8", "invite_min_age_days": "3", "maintenance_pages": "", "maintenance_msg": "",
@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS ips(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INT
   bound INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ok', created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_ips_node ON ips(node_id, server_id);
 CREATE TABLE IF NOT EXISTS boosts(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, user_id INTEGER NOT NULL, cost INTEGER NOT NULL DEFAULT 0, cpu_add INTEGER NOT NULL DEFAULT 0, ram_add INTEGER NOT NULL DEFAULT 0, starts INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS app_tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, user_id INTEGER NOT NULL, app TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, step TEXT DEFAULT '', log TEXT DEFAULT '', params TEXT DEFAULT '{}', params_enc TEXT DEFAULT '', result TEXT DEFAULT '{}', error TEXT DEFAULT '', ports TEXT DEFAULT '[]', hidden INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS app_tasks_server ON app_tasks(server_id,id);
 CREATE TABLE IF NOT EXISTS ping_hist(node_id INTEGER NOT NULL, t INTEGER NOT NULL, ms REAL, PRIMARY KEY(node_id,t));
 CREATE TABLE IF NOT EXISTS status_hist(node_id INTEGER NOT NULL, t INTEGER NOT NULL, up INTEGER NOT NULL, PRIMARY KEY(node_id,t));
 CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', server_id INTEGER, created INTEGER NOT NULL, updated INTEGER NOT NULL);

@@ -290,7 +290,7 @@ def snapshot_delete(db, uid, sid, snid, ip=""):
         db.execute("UPDATE snapshots SET status='deleting' WHERE id=?", (snid,)); queue(db, sid, "snapdel", dict(id=snid)); audit(db, uid, "snapshot.delete", sid, sn["name"], ip)
 
 # ---------------- extra public ports ----------------
-def port_add(db, uid, sid, target, proto="tcp", ip=""):
+def port_add(db, uid, sid, target, proto="tcp", ip="", public=None):
     r = owned(db, uid, sid)
     if not r: raise OpError("Server not found", 404)
     if r["suspended"]: raise OpError("Server is suspended", 403)
@@ -308,7 +308,10 @@ def port_add(db, uid, sid, target, proto="tcp", ip=""):
         used = {x[0] for x in db.execute("SELECT public_port FROM port_forwards")} | {x[0] for x in db.execute("SELECT ssh_port FROM servers WHERE ssh_port IS NOT NULL")}
         free = [p for p in range(lo, hi + 1) if p not in used]
         if not free: raise OpError("No public ports left on this panel")
-        pub = secrets.choice(free)
+        if public is not None:                                                    # callers like the Apps installer need public == inner port
+            if int(public) not in free: raise OpError("Public port %s is not free" % public)
+            pub = int(public)
+        else: pub = secrets.choice(free)
         fid = db.execute("INSERT INTO port_forwards(server_id,public_port,target_port,proto,created) VALUES(?,?,?,?,?)", (sid, pub, target, proto, now())).lastrowid
         queue(db, sid, "ports", {}); audit(db, uid, "port.add", sid, "%s %d->%d" % (proto, pub, target), ip)
     return dict(id=fid, public_port=pub)
@@ -543,3 +546,61 @@ def boost_buy(db, uid, sid):
         db.execute("INSERT INTO boosts(server_id,user_id,cost,cpu_add,ram_add,starts,expires) VALUES(?,?,?,?,?,?,?)", (sid, uid, cost, geti(st, "boost_cpu"), geti(st, "boost_ram"), t, t + hours * 3600))
         audit(db, uid, "server.boost", sid, "%d BOLTs, %dh" % (cost, hours))
     return boost_state(db, db.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone())
+
+
+# ---------------- apps (one-click installers inside a VPS) ----------------
+import apps_catalog
+APP_TIMEOUT = 75 * 60
+
+def app_state(db, uid, sid):
+    r = owned(db, uid, sid)
+    if not r: raise OpError("Server not found", 404)
+    st = core.get_settings(db)
+    tasks = []
+    for t in db.execute("SELECT * FROM app_tasks WHERE server_id=? AND hidden=0 ORDER BY id DESC LIMIT 30", (sid,)):
+        tasks.append(dict(id=t["id"], app=t["app"], status=t["status"], progress=t["progress"], step=t["step"], log=t["log"][-3000:], params=json.loads(t["params"] or "{}"), result=json.loads(t["result"] or "{}"),
+                          error=t["error"], ports=json.loads(t["ports"] or "[]"), created=t["created"], updated=t["updated"]))
+    return dict(enabled=st.get("apps_on") == "1", catalog=[apps_catalog.public_view(a) for a in apps_catalog.APPS], tasks=tasks, vps=dict(ram=int(r["ram"]), disk=int(r["disk"]), status=r["status"]),
+                ports=dict(limit=geti(st, "ports_per_server"), used=db.execute("SELECT COUNT(*) FROM port_forwards WHERE server_id=? AND status!='deleting'", (sid,)).fetchone()[0]))
+
+def _free_ports(db, n):
+    s = core.get_settings(db); m = re.match(r"^(\d{2,5})-(\d{2,5})$", s.get("port_range") or "")
+    lo, hi = (int(m.group(1)), int(m.group(2))) if m else (30000, 39999)
+    used = {x[0] for x in db.execute("SELECT public_port FROM port_forwards")} | {x[0] for x in db.execute("SELECT ssh_port FROM servers WHERE ssh_port IS NOT NULL")}
+    free = [p for p in range(lo, hi + 1) if p not in used]
+    if len(free) < n: raise OpError("No public ports left on this panel")
+    return secrets.SystemRandom().sample(free, n)
+
+def app_install(db, uid, sid, app_id, params, ip="", secret_key=""):
+    if core.get_settings(db).get("apps_on") != "1": raise OpError("Apps are turned off", 403)
+    a = apps_catalog.BY_ID.get(app_id)
+    if not a: raise OpError("Unknown app", 404)
+    r = owned(db, uid, sid)
+    if not r: raise OpError("Server not found", 404)
+    if r["suspended"]: raise OpError("Server is suspended", 403)
+    if r["status"] != "running": raise OpError("Start the VPS first")
+    if int(r["ram"]) < a["ram"]: raise OpError("%s needs a VPS with at least %d GB RAM" % (a["name"], a["ram"]))
+    if int(r["disk"]) < a["disk"] * 2: raise OpError("%s needs more disk space than this VPS has" % a["name"])
+    try: pub, sec, gen = apps_catalog.clean(a, params)
+    except ValueError as e: raise OpError(str(e))
+    fwd = []
+    with tx(db):
+        if db.execute("SELECT 1 FROM app_tasks WHERE server_id=? AND status IN ('queued','running')", (sid,)).fetchone(): raise OpError("Another app is still installing on this VPS. Wait for it to finish.")
+        if app_id == "ptero":
+            lim = geti(core.get_settings(db), "ports_per_server"); have = db.execute("SELECT COUNT(*) FROM port_forwards WHERE server_id=? AND status!='deleting'", (sid,)).fetchone()[0]
+            if pub.get("mode") == "direct":
+                if have + 5 > lim: raise OpError("Direct mode needs 5 free port forwards (you have %d of %d free). Remove some on the Network tab or use Cloudflare mode." % (lim - have, lim))
+            elif have + 2 > lim: raise OpError("This needs 2 free port forwards for game servers.")
+        cur = db.execute("INSERT INTO app_tasks(server_id,user_id,app,params,params_enc,created,updated) VALUES(?,?,?,?,?,?,?)",
+                         (sid, uid, app_id, json.dumps(pub), core.enc(secret_key, json.dumps(dict(sec=sec, gen=gen))), now(), now()))
+        tid = cur.lastrowid
+        queue(db, sid, "app", dict(task=tid)); audit(db, uid, "app.install", sid, app_id, ip)
+    return dict(task=tid)
+
+def app_dismiss(db, uid, sid, tid):
+    if not owned(db, uid, sid): raise OpError("Server not found", 404)
+    t = db.execute("SELECT status FROM app_tasks WHERE id=? AND server_id=?", (tid, sid)).fetchone()
+    if not t: raise OpError("Not found", 404)
+    if t["status"] in ("queued", "running"): raise OpError("It is still installing")
+    db.execute("UPDATE app_tasks SET hidden=1 WHERE id=?", (tid,))
+    return dict()

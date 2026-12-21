@@ -88,7 +88,7 @@ P.deploy = () => {
 
 P.server = () => {
   const sid = $("#sv").dataset.sid, V = $("#sv"); let me = null, timer;
-  const PAID = !!window.PAID, TABS = [["overview", "Overview"], ["console", "Console"], ["network", "Network & snapshots"], ["tools", "Tools"], ["settings", "Settings"]];
+  const PAID = !!window.PAID, TABS = [["overview", "Overview"], ["console", "Console"], ["network", "Network & snapshots"], ["tools", "Tools"], ["apps", "Apps"], ["settings", "Settings"]];
   let tab = (location.hash || "").slice(1); if (!TABS.some(t => t[0] === tab)) tab = "overview";
   const setTab = t => { tab = t; V.dataset.tab = t; history.replaceState(null, "", "#" + t); $$(".vtabs a").forEach(a => a.classList.toggle("on", a.dataset.tab === t)); window.dispatchEvent(new Event("resize")); };
   window.AXT && AXT.init(sid, () => setTimeout(load, 400));
@@ -108,7 +108,7 @@ P.server = () => {
     <div class="sp-tiles" data-pane="overview"><div class="tile"><div class="l">CPU</div><b>${s.cpu}<small>vCPU</small></b><div class="s">dedicated limit</div></div><div class="tile"><div class="l">Memory</div><b>${s.ram}<small>GB</small></b><div class="s">RAM, no swap</div></div>
       <div class="tile"><div class="l">Storage</div><b>${s.disk}<small>GB</small></b><div class="s">${s.disk_info && s.disk_info.available ? s.disk_info.pct + "% used" : "SSD"}</div></div>${PAID ? `<div class="tile"><div class="l">Expires</div><b style="font-size:20px">${dday(s.expires_at)}</b><div class="s">${left(s.expires_at)}</div></div>` : `<div class="tile"><div class="l">Price</div><b>${num(s.price)}<small>BOLTs</small></b><div class="s">per 30 days</div></div>`}</div>
     <div class="sgrid"><div>
-      <div id="tslot" data-pane="console"></div><div id="uslot" data-pane="overview"></div><div id="bslot" data-pane="overview"></div><div id="gslot" data-pane="overview"></div><div id="xslot" data-pane="network"></div><div id="tools" data-pane="tools"></div>
+      <div id="tslot" data-pane="console"></div><div id="uslot" data-pane="overview"></div><div id="bslot" data-pane="overview"></div><div id="gslot" data-pane="overview"></div><div id="xslot" data-pane="network"></div><div id="tools" data-pane="tools"></div><div id="aslot" data-pane="apps"></div>
       <div data-pane="overview">${diskCard(s.disk_info)}</div>
       ${r.jobs.length ? `<div class="card" data-pane="overview"><h3>Recent activity</h3><div class="tl" style="margin-top:8px">${r.jobs.slice(0, 8).map(j => `<div class="${esc(j.status)}"><i></i><span>${esc(j.action)}${j.status === "failed" ? ' <span class="sub">— ' + esc(j.result) + "</span>" : ""}</span><em>${esc(j.status)} • ${dt(j.created)}</em></div>`).join("")}</div></div>` : ""}
     </div><div>
@@ -124,7 +124,7 @@ P.server = () => {
     </div></div>`;
     V.dataset.tab = tab; $$(".vtabs a").forEach(a => a.onclick = () => setTab(a.dataset.tab));
     $$("[data-a]").forEach(b => b.onclick = () => act(b.dataset.a));
-    window.AXT && AXT.update(s, r.tools || {}); window.AXG && AXG.mount(sid, s.status === "running"); window.AXE && AXE.mount(sid, s); window.AXB && AXB.mount(sid, s);
+    window.AXT && AXT.update(s, r.tools || {}); window.AXG && AXG.mount(sid, s.status === "running"); window.AXE && AXE.mount(sid, s); window.AXB && AXB.mount(sid, s); window.AXA && AXA.mount(sid, s);
     $$("[data-copy]").forEach(b => b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(b.dataset.copy).then(() => toast("Copied")); });
     $("#cr").onclick = creds; if ($("#rn")) $("#rn").onclick = renew; $("#del").onclick = del; $("#re").onclick = reinstall;
     if ($("#ar")) $("#ar").onchange = async e => { const x = await api("POST", `/api/servers/${sid}/autorenew`, { on: e.target.checked }); toast(x.ok ? "Auto-renew " + (e.target.checked ? "on" : "off") : x.error, !x.ok); };

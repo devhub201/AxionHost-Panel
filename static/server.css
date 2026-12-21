@@ -35,3 +35,9 @@
 .sgrid>div>div:empty{display:none}
 #tools{display:flex;flex-direction:column;gap:16px}#tools>*{margin:0!important}
 .sgrid .chip{border:1px solid var(--line2);background:transparent;color:var(--mut);border-radius:99px;padding:4px 12px;font-size:12.5px;cursor:pointer;transition:.2s}.sgrid .chip:hover{color:#fff}.sgrid .chip.on{background:#fff;color:#000;border-color:#fff}
+
+.aico{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,.08);font-weight:800;flex:none}
+.aapp{display:flex;flex-direction:column}.aapp .btn{margin-top:auto;align-self:flex-start}
+.afld{display:block;margin-top:12px;font-size:13px}.afld input[type=text],.afld input[type=password],.afld select{display:block;width:100%;margin-top:5px}
+.alog{max-height:220px;overflow:auto;font-size:11px;white-space:pre-wrap;word-break:break-all;background:rgba(0,0,0,.35);padding:10px;border-radius:8px;margin-top:8px}
+.atask .kv dd a{word-break:break-all}.g3{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
