@@ -3,6 +3,7 @@
 #   RELAY  (small IPv4 VPS):   bash ipv4-relay.sh relay
 #   HOST   (IPv6-only, LXD):   bash ipv4-relay.sh host <RELAY_ENDPOINT> <RELAY_PUBKEY>
 #   RELAY  (after host step):  bash ipv4-relay.sh addpeer <HOST_PUBKEY>
+#   one code (panel Admin > Nodes > IPv4 link):  [RELAY_IP=<extra IPv4>] bash ipv4-relay.sh link relay|host <PANEL_URL> <CODE>
 #   test:                      bash ipv4-relay.sh status
 # Env: PORT_START/PORT_END (default 20000-50000 = the range the AVM bot hands out), WG_PORT (51820), LXD_BRIDGE (lxdbr0). DRYRUN=1 prints instead of applying.
 set -u
@@ -22,6 +23,7 @@ relay)
   say "RELAY setup"; install_wg; [ "$DRY" = 1 ] || keys
   WAN=$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}'); WAN=${WAN:-eth0}
   V4=$(curl -4 -s --max-time 6 ifconfig.me 2>/dev/null); V6=$(curl -6 -s --max-time 6 ifconfig.me 2>/dev/null)
+  MATCH="-i $WAN"; SNATACT="-j MASQUERADE"; [ -n "${RELAY_IP:-}" ] && { V4="$RELAY_IP"; MATCH="-d $RELAY_IP"; SNATACT="-j SNAT --to-source $RELAY_IP"; }   # RELAY_IP=<extra public IPv4 on this machine>: use that address instead of the default one
   PRIV=$( [ "$DRY" = 1 ] && echo PRIVKEY || cat /etc/wireguard/priv ); PUB=$( [ "$DRY" = 1 ] && echo PUBKEY || cat /etc/wireguard/pub )
   EXISTING=""; [ -f "$CONF" ] && EXISTING=$(awk '/^\[Peer\]/{p=1} p' "$CONF")
   CONTENT="[Interface]
@@ -29,8 +31,8 @@ Address = $RELAY_WG/24
 ListenPort = $WG_PORT
 PrivateKey = $PRIV
 MTU = 1280
-PostUp = iptables -t nat -A PREROUTING -i $WAN -p tcp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -A PREROUTING -i $WAN -p udp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -A POSTROUTING -o wg0 -j MASQUERADE; iptables -t nat -A POSTROUTING -s 10.77.0.0/24 -o $WAN -j MASQUERADE; iptables -I FORWARD -i $WAN -o wg0 -j ACCEPT; iptables -I FORWARD -i wg0 -o $WAN -j ACCEPT
-PostDown = iptables -t nat -D PREROUTING -i $WAN -p tcp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -D PREROUTING -i $WAN -p udp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -D POSTROUTING -o wg0 -j MASQUERADE; iptables -t nat -D POSTROUTING -s 10.77.0.0/24 -o $WAN -j MASQUERADE; iptables -D FORWARD -i $WAN -o wg0 -j ACCEPT; iptables -D FORWARD -i wg0 -o $WAN -j ACCEPT
+PostUp = iptables -t nat -A PREROUTING $MATCH -p tcp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -A PREROUTING $MATCH -p udp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -A POSTROUTING -o wg0 -j MASQUERADE; iptables -t nat -A POSTROUTING -s 10.77.0.0/24 -o $WAN $SNATACT; iptables -I FORWARD -i $WAN -o wg0 -j ACCEPT; iptables -I FORWARD -i wg0 -o $WAN -j ACCEPT
+PostDown = iptables -t nat -D PREROUTING $MATCH -p tcp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -D PREROUTING $MATCH -p udp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -D POSTROUTING -o wg0 -j MASQUERADE; iptables -t nat -D POSTROUTING -s 10.77.0.0/24 -o $WAN $SNATACT; iptables -D FORWARD -i $WAN -o wg0 -j ACCEPT; iptables -D FORWARD -i wg0 -o $WAN -j ACCEPT
 $EXISTING"
   if [ "$DRY" = 1 ]; then echo "$CONTENT"; else umask 077; echo "$CONTENT" > $CONF; up; fi; ufw_open
   say "Ab HOST (IPv6 wali VPS) par yeh chalao:"
@@ -80,7 +82,7 @@ print(d.get(sys.argv[1],"") if d.get("ok") else ("ERR:"+str(d.get("error",""))))
   SELF="$0"
   if [ "$ROLE" = relay ]; then
     say "RELAY: setting up WireGuard"; bash "$SELF" relay >/dev/null 2>&1 || { bad "relay setup failed - run: bash $SELF relay"; exit 1; }
-    PUBK=$(cat /etc/wireguard/pub); V4=$(curl -4 -s --max-time 8 ifconfig.me 2>/dev/null); V6=$(curl -6 -s --max-time 8 ifconfig.me 2>/dev/null); EP=${V6:-$V4}
+    PUBK=$(cat /etc/wireguard/pub); V4=$(curl -4 -s --max-time 8 ifconfig.me 2>/dev/null); V6=$(curl -6 -s --max-time 8 ifconfig.me 2>/dev/null); [ -n "${RELAY_IP:-}" ] && { V4="$RELAY_IP"; V6=""; }; EP=${V6:-$V4}
     [ -n "$EP" ] || { bad "This machine has no public address"; exit 1; }
     R=$(post pub "$PUBK" ep "$EP" v4 "$V4"); case "$(printf '%s' "$R" | jx host_pub)" in ERR:*) bad "Panel: $(printf '%s' "$R" | jx host_pub)"; exit 1;; esac
     ok "Sent to the panel (public IPv4: ${V4:-none})"; echo " Waiting for the node to connect. Run the node command on the node now..."
