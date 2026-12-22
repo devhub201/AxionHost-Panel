@@ -59,6 +59,7 @@ tid = db.execute("SELECT id FROM app_tasks").fetchone()[0]
 ck("secret stored encrypted only", "Secret-pass-1" not in json.dumps(dict(db.execute("SELECT * FROM app_tasks").fetchone())))
 w.process_jobs(); row = db.execute("SELECT * FROM app_tasks WHERE id=?", (tid,)).fetchone()
 ck("launched -> running", row["status"] == "running", dict(row)); ck("secret blob cleared", row["params_enc"] == "")
+ck("script sources the env file by absolute path", ". /root/.axapp/%d.env" % tid in scripts[0])
 ck("script carries the password only to the VPS", scripts and "Secret-pass-1" in scripts[0] and "AX_TASK" in scripts[0])
 fw = db.execute("SELECT public_port,target_port FROM port_forwards").fetchall(); ck("ptero forwards ports", len(fw) >= 4, [tuple(x) for x in fw])
 ck("game/api ports map public==inner", all(x[0] == x[1] for x in fw if x[1] != 80))

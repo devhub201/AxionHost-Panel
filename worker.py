@@ -752,7 +752,7 @@ class Worker(qemu_vm.QemuMixin):
         script = a["script"]
         launch = ["set -e", "D=%s; I=%d" % (d, t["id"]), 'mkdir -p $D; chmod 700 $D; rm -f $D/$I.rc $D/$I.log',
                   "cat > $D/$I.env <<'%s'\n%s%s" % (tag, ac.env_text(vals), tag),
-                  "cat > $D/$I.sh <<'%s'\n. $D/$I.env\n%s%s" % (tag2, script, tag2),
+                  "cat > $D/$I.sh <<'%s'\n. /root/.axapp/%d.env\n%s%s" % (tag2, t["id"], script, tag2),
                   "chmod 600 $D/$I.env $D/$I.sh"]
         if extra:
             launch += ["cat > $D/$I.ptero.env <<'%s'\n%s%s" % (tag3, extra, tag3)]
