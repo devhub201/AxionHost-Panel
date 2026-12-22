@@ -3,7 +3,7 @@
 window.AXA = (() => {
   let sid = 0, srv = null, data = null, host = "", timer = null, busy = false;
   const ICO = c => `<span class="aico">${esc(c || "?")}</span>`;
-  const url = (p) => `${p.scheme === "tcp" ? "" : p.scheme + "://"}${host}:${p.public}`;
+  const url = (p) => `${p.scheme === "tcp" ? "" : p.scheme + "://"}${host.includes(":") ? "[" + host + "]" : host}:${p.public}`;
   const byId = id => (data.catalog.find(a => a.id === id) || { name: id, icon: "?" });
   const active = () => data && data.tasks.some(t => t.status === "queued" || t.status === "running");
   function taskCard(t) {
@@ -20,6 +20,7 @@ window.AXA = (() => {
       if (r.note) h += `<div class="sub" style="font-size:12px">${esc(r.note)}</div>`;
     }
     if (t.log) h += `<details><summary class="sub">Installer log</summary><pre class="alog">${esc(t.log)}</pre></details>`;
+    if (t.status === "done" && t.app === "minecraft") h += `<a class="btn sm" style="margin-top:12px;display:inline-block" href="/servers/${sid}/minecraft">Open Minecraft panel</a>`;
     if (!run) h += `<div class="row" style="gap:10px;margin-top:12px">${t.status === "failed" ? `<button class="btn sm" data-retry="${t.id}">Try again</button>` : ""}<button class="btn ghost sm" data-dismiss="${t.id}">Dismiss</button></div>`;
     return h + `</div>`;
   }
@@ -61,7 +62,11 @@ window.AXA = (() => {
   async function load() {
     clearTimeout(timer); if (busy) return; busy = true;
     const r = await api("GET", `/api/servers/${sid}/apps`); busy = false;
-    if (r.ok) { data = r.apps; host = r.host; if (!document.querySelector("#aslot details[open], #ov:not([hidden])")) draw(); }
+    if (r.ok) {
+      const prev = window.__axa_prev || {}; window.__axa_prev = {}; r.apps.tasks.forEach(t => { window.__axa_prev[t.id] = t.status; });
+      const fin = r.apps.tasks.find(t => t.app === "minecraft" && t.status === "done" && (prev[t.id] === "running" || prev[t.id] === "queued"));
+      if (fin) { location.href = `/servers/${sid}/minecraft`; return; }
+      data = r.apps; host = r.host; if (!document.querySelector("#aslot details[open], #ov:not([hidden])")) draw(); }
     timer = setTimeout(load, active() ? 4000 : 20000);
   }
   return { mount(id, s) { srv = s; if (id !== sid) { sid = id; data = null; load(); } else if (data) draw(); } };

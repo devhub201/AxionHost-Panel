@@ -171,10 +171,12 @@ ax 40 "Downloading Paper $V"; B=$(curl -fsS "https://api.papermc.io/v2/projects/
 mkdir -p /opt/minecraft; cd /opt/minecraft; curl -fsSL -o paper.jar "https://api.papermc.io/v2/projects/paper/versions/$V/builds/$B/downloads/paper-$V-$B.jar" || die "Download failed"
 echo "eula=true" > eula.txt
 if ! java -version 2>&1 | grep -q 'version "2[1-9]'; then case "$V" in 1.2[1-9]*|1.[3-9][0-9]*) die "Minecraft $V needs Java 21, which this system does not have. Pick an older version or Ubuntu 24.04 / Debian 13.";; esac; fi
-printf '[Unit]\nDescription=Minecraft (Paper)\nAfter=network.target\n[Service]\nWorkingDirectory=/opt/minecraft\nExecStart=/usr/bin/java -Xms%sM -Xmx%sM -jar paper.jar --nogui\nRestart=always\nRestartSec=5\n[Install]\nWantedBy=multi-user.target\n' "$AX_RAM_MB" "$AX_RAM_MB" > /etc/systemd/system/minecraft.service
+printf '[Socket]\nListenFIFO=/run/minecraft.stdin\nSocketMode=0600\nRemoveOnStop=false\n' > /etc/systemd/system/minecraft.socket
+printf '[Unit]\nDescription=Minecraft (Paper)\nAfter=network.target minecraft.socket\nRequires=minecraft.socket\n[Service]\nWorkingDirectory=/opt/minecraft\nSockets=minecraft.socket\nStandardInput=socket\nStandardOutput=journal\nStandardError=journal\nExecStart=/usr/bin/java -Xms%sM -Xmx%sM -jar paper.jar --nogui\nExecStop=/bin/sh -c "echo stop > /run/minecraft.stdin"\nTimeoutStopSec=60\nRestart=always\nRestartSec=5\n[Install]\nWantedBy=multi-user.target\n' "$AX_RAM_MB" "$AX_RAM_MB" > /etc/systemd/system/minecraft.service
+echo "$V" > /opt/minecraft/.axion_version
 systemctl daemon-reload; systemctl enable --now minecraft >/dev/null 2>&1 || die "The server did not start"
 ax 80 "First start (world generation)"; for _ in $(seq 1 60); do grep -q "Done (" /opt/minecraft/logs/latest.log 2>/dev/null && break; sleep 3; done
-res version "$V"; res note "Console: journalctl -u minecraft -f. Files are in /opt/minecraft."; ax 100 "Done"'''
+res version "$V"; res note "Open the Minecraft panel from this VPS to manage files, plugins and the console. Files are in /opt/minecraft."; ax 100 "Done"'''
 S["discordbot"] = r'''need git python3 python3-venv python3-pip
 D=/opt/bot; rm -rf "$D"; ax 25 "Downloading the bot"; URL="https://github.com/$AX_REPO.git"
 if [ -n "${AX_GH_TOKEN:-}" ]; then git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$AX_GH_TOKEN" | base64 -w0)" clone -q --depth 1 -b "$AX_BRANCH" "$URL" "$D" || die "Could not clone the repository (check the name, branch and token)"

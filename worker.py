@@ -728,6 +728,21 @@ class Worker(qemu_vm.QemuMixin):
             log.warning("nested check for %s failed: %s", r["container"], e)
         return "restart"
 
+    # ---------------- Minecraft panel ----------------
+    def job_mc(self, s, p):
+        import mc_ops
+        c = self.db.execute("SELECT * FROM mc_cmds WHERE id=?", (p.get("cmd"),)).fetchone()
+        if not c or c["status"] != "queued": return "skipped"
+        self.db.execute("UPDATE mc_cmds SET status='running' WHERE id=?", (c["id"],))
+        try:
+            script = mc_ops.build(c["op"], json.loads(c["args"] or "{}"))
+            if s["status"] != "running": raise JobError("Start the VPS first")
+            rc, out = self.vexec(s, script, timeout=150)
+            ok, text = mc_ops.parse(out)
+        except Exception as e: ok, text = False, str(e)[:300]
+        self.db.execute("UPDATE mc_cmds SET status=?,result=?,error=? WHERE id=?", ("done" if ok else "failed", text if ok else "", "" if ok else text, c["id"]))
+        return "ok" if ok else "failed"
+
     # ---------------- one-click apps ----------------
     def app_fail(self, tid, msg):
         self.db.execute("UPDATE app_tasks SET status='failed',error=?,params_enc='',updated=? WHERE id=?", (str(msg)[:300], now(), tid))

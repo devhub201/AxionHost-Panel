@@ -459,6 +459,82 @@ def create_app(cfg=None, http=None):
         pts = [dict(t=x["t"], ms=x["ms"]) for x in db.execute("SELECT t,ms FROM ping_hist WHERE node_id=? AND t>=? ORDER BY t", (nid, now() - mins * 60))]
         return dict(ms=n["ping_ms"], up=n["health"] != "offline", points=pts)
 
+    # ---------------- Minecraft panel ----------------
+    @app.get("/servers/<int:sid>/minecraft")
+    def mc_page(sid): return page("minecraft.html", "user", key="dashboard", sid=sid)
+
+    def mc_installed(sid): return bool(db.execute("SELECT 1 FROM app_tasks WHERE server_id=? AND app='minecraft' AND status='done'", (sid,)).fetchone())
+
+    @app.get("/api/servers/<int:sid>/mc/info")
+    @api(rate=(60, 60))
+    def mc_info(sid):
+        r = own(sid)
+        if not r: return err("Server not found", 404)
+        n = db.execute("SELECT host FROM nodes WHERE id=?", (r["node_id"],)).fetchone()
+        t = db.execute("SELECT ports,params FROM app_tasks WHERE server_id=? AND app='minecraft' AND status='done' ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+        run_t = db.execute("SELECT status,progress,step,error FROM app_tasks WHERE server_id=? AND app='minecraft' ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+        ports = [p for p in json.loads(t["ports"] or "[]") if p.get("target") == 25565] if t else []
+        return ok(name=r["name"], vps_status=r["status"], installed=bool(t), host=(n and n["host"]) or "", ports=ports, task=dict(run_t) if run_t else None)
+
+    @app.post("/api/servers/<int:sid>/mc")
+    @api(rate=(120, 60))
+    def mc_run(sid):
+        import mc_ops
+        r = own(sid)
+        if not r: return err("Server not found", 404)
+        if r["suspended"]: return err("Server is suspended", 403)
+        if r["status"] != "running": return err("Start the VPS first")
+        if not mc_installed(sid): return err("Install the Minecraft server first (Apps tab)")
+        d = body(); op = str(d.get("op", "")); args = d.get("args") if isinstance(d.get("args"), dict) else {}
+        try: mc_ops.build(op, args)
+        except ValueError as e: return err(str(e))
+        with tx(db):
+            db.execute("DELETE FROM mc_cmds WHERE created<?", (now() - 3600,))
+            if db.execute("SELECT COUNT(*) FROM mc_cmds WHERE server_id=? AND status IN ('queued','running')", (sid,)).fetchone()[0] >= 6: return err("Too many requests at once. Wait a moment.")
+            cid = db.execute("INSERT INTO mc_cmds(server_id,user_id,op,args,created) VALUES(?,?,?,?,?)", (sid, current()["id"], op, json.dumps(args), now())).lastrowid
+            ops.queue(db, sid, "mc", dict(cmd=cid))
+        if op in ("start", "stop", "restart", "rm", "write", "plugin_install", "plugin_remove", "playit_install", "playit_remove"): audit(db, current()["id"], "mc." + op, sid, str(args.get("path") or args.get("name") or "")[:80], ip())
+        return ok(id=cid)
+
+    @app.get("/api/servers/<int:sid>/mc/<int:cid>")
+    @api(rate=(240, 60))
+    def mc_result(sid, cid):
+        if not own(sid): return err("Server not found", 404)
+        c = db.execute("SELECT status,result,error FROM mc_cmds WHERE id=? AND server_id=?", (cid, sid)).fetchone()
+        if not c: return err("Not found", 404)
+        return ok(status=c["status"], result=c["result"], error=c["error"])
+
+    def modrinth(path, params):
+        import urllib.request, urllib.parse
+        rq = urllib.request.Request("https://api.modrinth.com/v2" + path + "?" + urllib.parse.urlencode(params), headers={"User-Agent": "AxionHost-Panel/1 (minecraft plugin installer)"})
+        with urllib.request.urlopen(rq, timeout=12) as f: return json.loads(f.read(2_000_000))
+
+    @app.get("/api/servers/<int:sid>/mc/plugin_search")
+    @api(rate=(30, 60))
+    def mc_plugin_search(sid):
+        if not own(sid): return err("Server not found", 404)
+        q = (request.args.get("q") or "").strip()[:60]; gv = (request.args.get("gv") or "").strip()
+        facets = [["project_type:plugin"], ["categories:paper", "categories:spigot", "categories:bukkit"]] + ([["versions:" + gv]] if re.match(r"^1\.\d{1,2}(\.\d{1,2})?$", gv) else [])
+        try: d = modrinth("/search", dict(query=q, limit=12, index="downloads" if not q else "relevance", facets=json.dumps(facets)))
+        except Exception: return err("Modrinth did not answer. Try again in a minute.", 502)
+        return ok(hits=[dict(id=h["project_id"], slug=h["slug"], title=h["title"], desc=(h.get("description") or "")[:160], icon=h.get("icon_url") or "", downloads=h.get("downloads", 0), author=h.get("author", "")) for h in d.get("hits", [])])
+
+    @app.get("/api/servers/<int:sid>/mc/plugin_file")
+    @api(rate=(30, 60))
+    def mc_plugin_file(sid):
+        if not own(sid): return err("Server not found", 404)
+        pid = request.args.get("id") or ""; gv = (request.args.get("gv") or "").strip()
+        if not re.match(r"^[A-Za-z0-9]{6,12}$", pid): return err("Bad plugin id")
+        p = dict(loaders=json.dumps(["paper", "spigot", "bukkit"]))
+        if re.match(r"^1\.\d{1,2}(\.\d{1,2})?$", gv): p["game_versions"] = json.dumps([gv])
+        try: vs = modrinth("/project/%s/version" % pid, p)
+        except Exception: return err("Modrinth did not answer. Try again in a minute.", 502)
+        for v in vs:
+            fs = [f for f in v.get("files", []) if f.get("filename", "").endswith(".jar")]
+            f = next((x for x in fs if x.get("primary")), fs[0] if fs else None)
+            if f: return ok(url=f["url"], name=f["filename"], version=v.get("version_number", ""), mc=v.get("game_versions", [])[-1:] )
+        return err("No version of this plugin supports Minecraft %s on Paper." % (gv or "this version"), 404)
+
     @app.get("/api/servers/<int:sid>/apps")
     @api(rate=(60, 60))
     def server_apps(sid):
