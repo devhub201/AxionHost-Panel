@@ -18,7 +18,7 @@ DEFAULT_CONFIG = {
 DEFAULT_SETTINGS = {
     "site_name": "AxionHost", "discord_invite": "", "announcement": "",
     "maintenance": "0", "registration_open": "1", "email_signup": "1",
-    "bolts_per_invite": "200", "referral_new": "25", "referral_reward": "100", "referral_max": "50", "snapshots_per_server": "2", "ports_per_server": "8", "port_range": "30000-39999", "abuse_cpu_pct": "95", "block_smtp": "1", "abuse_minutes": "20", "abuse_action": "alert", "node_disk_alert_pct": "10", "node_load_factor": "1.5", "daily_bolts": "50", "booster_bonus": "500", "apps_on": "1", "boost_on": "1", "boost_bolts": "150", "boost_hours": "24", "boost_cpu": "1", "boost_ram": "1", "booster_perk": "1", "free_cpu_pct": "60", "free_cpu_shares": "512", "free_io_weight": "300",
+    "bolts_per_invite": "200", "referral_new": "25", "referral_reward": "100", "referral_max": "50", "snapshots_per_server": "2", "ports_per_server": "8", "port_range": "30000-39999", "abuse_cpu_pct": "95", "block_smtp": "1", "abuse_minutes": "20", "abuse_action": "alert", "node_disk_alert_pct": "10", "node_load_factor": "1.5", "daily_bolts": "50", "booster_bonus": "500", "apps_on": "1", "ip_full_nat": "1", "boost_on": "1", "boost_bolts": "150", "boost_hours": "24", "boost_cpu": "1", "boost_ram": "1", "booster_perk": "1", "free_cpu_pct": "60", "free_cpu_shares": "512", "free_io_weight": "300",
     "paid_mode": "1", "nested_virt": "1", "signup_bonus": "0", "max_servers_per_user": "3", "grace_days": "3",
     "delete_after_days": "7", "billing_days": "30", "refund_on_fail": "1",
     "min_password": "8", "invite_min_age_days": "3", "maintenance_pages": "", "maintenance_msg": "",

@@ -485,7 +485,11 @@ class Worker(qemu_vm.QemuMixin):
             rc, out = self.dk("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self.cname(s), check=False, timeout=30)
             ip = out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else ""
             return ip if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", ip) else ""
-        return ""
+        if self.qemu_mode: return ""
+        try: rc, out = self.lxc("list", self.target(s), "-c", "4", "--format", "csv", check=False, timeout=30)
+        except JobError: return ""
+        m = re.search(r"(\d{1,3}(?:\.\d{1,3}){3}) \(", out or "") if rc == 0 else None
+        return m.group(1) if m else ""
 
     def job_ports(self, s, p): self.apply_ports(s["node_id"], force=True); return "ports applied"
 
@@ -565,12 +569,22 @@ class Worker(qemu_vm.QemuMixin):
             if not rows and not self.__dict__.get("_ips_applied", {}).get(n["id"]): return
             L = ["command -v iptables >/dev/null 2>&1 || { echo 'iptables is not installed on this node'; exit 3; }",
                  "IF=$(ip -4 route show default | awk '{print $5; exit}')",
-                 "iptables -t nat -S PREROUTING | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables -t nat $l; done"]
+                 "iptables -t nat -S PREROUTING | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables -t nat $l; done",
+                 "iptables -t nat -S POSTROUTING | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables -t nat $l; done",
+                 "iptables -S FORWARD | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables $l; done"]
+            full = core.get_settings(self.db).get("ip_full_nat", "1") == "1"
             listen = (n["listen"] or "0.0.0.0")
             for r in rows:
                 if not core.IPV4_RE.match(r["ip"]): continue
                 live = r["server_id"] and not r["sdel"] and r["sp"] and r["state"] == "ok"
-                if live:
+                cip = self.container_ip({"container": r["container"], "node_id": n["id"]}) if live and full and CONT_RE.match(r["container"] or "") else ""
+                if live and cip:                                   # real public IP: every port goes to this VPS, and it leaves the node with this IP
+                    t = "axp-ip-%d" % r["id"]
+                    L.append('ip -4 addr show | grep -qw "%s" && echo "HAD %s" || { ip addr add %s/32 dev "$IF" && echo "ADDED %s"; }' % (r["ip"], r["ip"], r["ip"], r["ip"]))
+                    L.append("iptables -t nat -A PREROUTING -d %s -m comment --comment %s -j DNAT --to-destination %s" % (r["ip"], t, cip))
+                    L.append("iptables -t nat -I POSTROUTING -s %s -m comment --comment %s -j SNAT --to-source %s" % (cip, t, r["ip"]))
+                    L.append("iptables -I FORWARD -d %s -m comment --comment %s -j ACCEPT; iptables -I FORWARD -s %s -m comment --comment %s -j ACCEPT" % (cip, t, cip, t))
+                elif live:
                     L.append('ip -4 addr show | grep -qw "%s" && echo "HAD %s" || { ip addr add %s/32 dev "$IF" && echo "ADDED %s"; }' % (r["ip"], r["ip"], r["ip"], r["ip"]))
                     tgt = ("-j DNAT --to-destination %s:%d" % (listen, r["sp"])) if listen not in ("0.0.0.0", "::", "[::]") and ":" not in listen else ("-j REDIRECT --to-ports %d" % r["sp"])
                     L.append("iptables -t nat -A PREROUTING -d %s -p tcp --dport 22 -m comment --comment axp-ip-%d %s" % (r["ip"], r["id"], tgt))

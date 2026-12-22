@@ -56,6 +56,19 @@ ck("script binds IP", "ip addr add 203.0.113.10/32" in sc, sc)
 ck("script redirects 22 to ssh port", "-d 203.0.113.10 -p tcp --dport 22" in sc and "--to-ports %d" % p1 in sc, sc)
 ck("second VPS too", "--to-ports %d" % p2 in sc)
 ck("cleans old rules first", "grep axp-ip-" in sc)
+# full 1:1 NAT: with the VPS's LXD address known, the IP takes every port and is the VPS's outgoing address
+db2 = core.connect(cfg["db_path"]); cn = db2.execute("SELECT container FROM servers WHERE id=?", (sid,)).fetchone()[0]
+def fake_lxd(args, input=None, timeout=0):
+    if args[:1] == ["sh"] and input: sent.append(input); return 0, "ADDED 203.0.113.10\n"
+    if "list" in args: return 0, "10.9.8.7 (eth0)\n"
+    return 0, ""
+w2 = worker.Worker(cfg, db=db2, run=fake_lxd, sleep=lambda x: None); w2.docker_mode = False; w2.sync_ips(force=True); sc2 = sent[-1]
+ck("full NAT: DNAT every port to the VPS", "-d 203.0.113.10 -m comment --comment axp-ip-%d -j DNAT --to-destination 10.9.8.7" % ids[0] in sc2, sc2)
+ck("full NAT: SNAT so the VPS leaves with its IP", "-s 10.9.8.7 -m comment --comment axp-ip-%d -j SNAT --to-source 203.0.113.10" % ids[0] in sc2)
+ck("full NAT: forward accepted + old rules cleaned", "iptables -I FORWARD -d 10.9.8.7" in sc2 and "iptables -S FORWARD | grep axp-ip-" in sc2 and "iptables -t nat -S POSTROUTING | grep axp-ip-" in sc2)
+ck("full NAT: no port-22-only rule for that VPS", "-d 203.0.113.10 -p tcp --dport 22" not in sc2)
+db2.execute("UPDATE settings SET v='0' WHERE k='ip_full_nat'"); db2.execute("INSERT OR IGNORE INTO settings(k,v) VALUES('ip_full_nat','0')"); w2.sync_ips(force=True)
+ck("setting off -> back to port 22 only", "-d 203.0.113.10 -p tcp --dport 22" in sent[-1] and "DNAT --to-destination 10.9.8.7" not in sent[-1])
 ck("bound recorded", db.execute("SELECT bound FROM ips WHERE ip='203.0.113.10'").fetchone()[0] == 1 and db.execute("SELECT bound FROM ips WHERE ip='203.0.113.11'").fetchone()[0] == 0)
 n0 = len(sent); w.sync_ips(); ck("unchanged -> not re-sent", len(sent) == n0)
 # unassign / remove
