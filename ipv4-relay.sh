@@ -67,6 +67,33 @@ AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25"
   if [ "$DRY" = 1 ]; then echo "$CONTENT"; else umask 077; echo "$CONTENT" > $CONF; up; fi
   say "Ab RELAY (IPv4 VPS) par yeh chalao:"; echo "  bash ipv4-relay.sh addpeer $PUB"; echo; echo " Phir yahan: bash ipv4-relay.sh status";;
+link)
+  # One-code setup: relay = the machine that has the public IPv4, host = the node (LXD) that has none. Keys are exchanged through the panel.
+  ROLE="${2:-}"; PU="${3:-}"; CODE="${4:-}"; PU="${PU%/}"
+  { [ "$ROLE" = relay ] || [ "$ROLE" = host ]; } && [ -n "$PU" ] && [ -n "$CODE" ] || { bad "Usage: bash ipv4-relay.sh link relay|host <PANEL_URL> <CODE>"; exit 1; }
+  [ "$DRY" = 1 ] || { command -v python3 >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq python3 >/dev/null 2>&1; }; command -v curl >/dev/null 2>&1 || { apt-get install -y -qq curl >/dev/null 2>&1; }; }
+  post() { python3 -c 'import json,sys;print(json.dumps(dict(zip(sys.argv[1::2],sys.argv[2::2]))))' code "$CODE" role "$ROLE" "$@" | curl -sS -m 25 -H 'Content-Type: application/json' -d @- "$PU/api/link/exchange"; }
+  jx() { python3 -c 'import json,sys
+try: d=json.loads(sys.stdin.read())
+except Exception: print(""); sys.exit(0)
+print(d.get(sys.argv[1],"") if d.get("ok") else ("ERR:"+str(d.get("error",""))))' "$1"; }
+  SELF="$0"
+  if [ "$ROLE" = relay ]; then
+    say "RELAY: setting up WireGuard"; bash "$SELF" relay >/dev/null 2>&1 || { bad "relay setup failed - run: bash $SELF relay"; exit 1; }
+    PUBK=$(cat /etc/wireguard/pub); V4=$(curl -4 -s --max-time 8 ifconfig.me 2>/dev/null); V6=$(curl -6 -s --max-time 8 ifconfig.me 2>/dev/null); EP=${V6:-$V4}
+    [ -n "$EP" ] || { bad "This machine has no public address"; exit 1; }
+    R=$(post pub "$PUBK" ep "$EP" v4 "$V4"); case "$(printf '%s' "$R" | jx host_pub)" in ERR:*) bad "Panel: $(printf '%s' "$R" | jx host_pub)"; exit 1;; esac
+    ok "Sent to the panel (public IPv4: ${V4:-none})"; echo " Waiting for the node to connect. Run the node command on the node now..."
+    for _ in $(seq 1 240); do HP=$(post pub "$PUBK" ep "$EP" v4 "$V4" | jx host_pub); case "$HP" in ERR:*) bad "Panel: $HP"; exit 1;; "") sleep 5;; *) break;; esac; done
+    [ -n "${HP:-}" ] && [ "${HP#ERR:}" = "$HP" ] || { bad "The node did not connect within 20 minutes"; exit 1; }
+    bash "$SELF" addpeer "$HP"; echo; ok "Relay done. VPS on the node now use ${V4:-this IP}"
+  else
+    say "NODE: setting up WireGuard"; install_wg; [ "$DRY" = 1 ] || keys; PUBK=$(cat /etc/wireguard/pub)
+    echo " Waiting for the relay. Run the relay command on the machine that has the public IPv4..."
+    for _ in $(seq 1 240); do R=$(post pub "$PUBK"); RK=$(printf '%s' "$R" | jx relay_pub); case "$RK" in ERR:*) bad "Panel: $RK"; exit 1;; "") sleep 5;; *) break;; esac; done
+    [ -n "${RK:-}" ] && [ "${RK#ERR:}" = "$RK" ] || { bad "The relay did not connect within 20 minutes"; exit 1; }
+    RE=$(printf '%s' "$R" | jx relay_ep); bash "$SELF" host "$RE" "$RK" || exit 1; sleep 6; bash "$SELF" status
+  fi;;
 status)
   say "STATUS"; wg show wg0 2>&1 | grep -E "endpoint|handshake|transfer|peer" | sed 's/^/ /'
   if ping -c1 -W3 $RELAY_WG >/dev/null 2>&1; then ok "relay ping ($RELAY_WG) OK"; elif ping -c1 -W3 $HOST_WG >/dev/null 2>&1; then ok "host ping ($HOST_WG) OK"; else bad "tunnel ping fail (handshake? firewall UDP $WG_PORT?)"; fi

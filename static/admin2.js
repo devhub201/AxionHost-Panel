@@ -99,16 +99,29 @@ async function ipPool(n) {
     $$("[data-as]", m).forEach(b => b.onclick = async () => { const id = prompt("VPS ID to give this IP to (see Admin > VPS):"); if (!id) return; const x = await api("POST", "/api/admin/ips/assign", { id: +b.dataset.as, server: +id }); if (!x.ok) return msg(x.error); toast("Assigned " + x.ip); again(); });
   });
 }
+// "IPv4 link": one code connects the machine that has the public IPv4 with this node (which has none) over WireGuard.
+async function ipLink(n) {
+  const x = await api("POST", `/api/admin/nodes/${n.id}/link`); if (!x.ok) { toast(x.error, true); return; }
+  const box = (t, c) => `<label class="f">${t}</label><div class="crow"><code style="word-break:break-all;white-space:normal">${esc(c)}</code><button data-copy="${esc(c)}">Copy</button></div>`;
+  modal(`<h3>IPv4 link for ${esc(n.name)}</h3><p class="sub">Run the first command on the machine that <b>has the public IPv4</b>, and the second on <b>${esc(n.name)}</b> (the node). Order does not matter. Both wait for each other. The code works for 24 hours.</p>
+    ${box("1 · On the machine with the public IPv4", x.relay_cmd)}${box("2 · On the node", x.host_cmd)}
+    <div id="lks" class="sub" style="margin-top:14px">Waiting for both machines…</div><div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" data-close>Close</button></div>`, m => {
+    $$("[data-copy]", m).forEach(b => b.onclick = () => navigator.clipboard && navigator.clipboard.writeText(b.dataset.copy).then(() => toast("Copied")));
+    const t = setInterval(async () => { if ($("#ov").hidden) return clearInterval(t); const s = await api("GET", `/api/admin/nodes/${n.id}/link_state`); if (!s.ok) return;
+      $("#lks", m).innerHTML = `${s.relay ? "✔" : "…"} IPv4 machine ${s.relay ? "connected (" + esc(s.ip || "") + ")" : "waiting"}<br>${s.host ? "✔" : "…"} Node ${s.host ? "connected" : "waiting"}${s.relay && s.host ? '<br><b>Done.</b> VPS on this node now use ' + esc(s.ip) + " for their public ports." : ""}`; }, 4000);
+  });
+}
 S.nodes = async () => {
   A.cur("nodes"); const r = await api("GET", "/api/admin/nodes"); if (!r.ok) { pane.innerHTML = '<div class="card">' + esc(r.error) + "</div>"; return; }
   pane.innerHTML = hdr("Nodes", "Where VPS run. Add any SSH machine (or a Pinggy tunnel) with a password.", canW ? '<button class="btn w sm" id="conn">Connect a node</button> <button class="btn sm" id="new">+ Add by password</button>' : "") +
     tbl(["ID", "Node", "Connection", "Resources", "Servers", "Status", ""], r.rows.map(n => `<tr><td>${n.id}</td><td><b>${esc((n.flag || "") + " " + n.name)}</b><div class="sub">${esc(n.location || "")}</div></td>
       <td>${n.transport === "ssh" ? `<code>${esc(n.ssh_user)}@${esc(n.ssh_host)}:${n.ssh_port}</code>` : "this machine"}</td><td class="sub">${n.cpu_total || "?"} vCPU<br>${gb(n.ram_total)} RAM<br>${gb(n.disk_free)} free</td>
       <td>${n.servers}/${n.max_servers}</td><td>${hp(n.health)}${n.health_note ? `<div class="sub" title="${esc(n.health_note)}">${esc(n.health_note.slice(0, 40))}</div>` : ""}${n.enabled ? "" : '<div class="sub">disabled</div>'}</td>
-      <td style="white-space:nowrap;text-align:right">${canW ? `<button class="btn sm" data-t="${n.id}">Test</button> <button class="btn sm" data-ip="${n.id}">IPs</button> <button class="btn sm" data-e="${n.id}">Edit</button>${n.transport === "ssh" ? ` <button class="btn sm" data-r="${n.id}" title="Forget the saved host key">Reset trust</button>` : ""} <button class="btn sm red" data-d="${n.id}">✕</button>` : ""}</td></tr>`));
+      <td style="white-space:nowrap;text-align:right">${canW ? `<button class="btn sm" data-t="${n.id}">Test</button> <button class="btn sm" data-ip="${n.id}">IPs</button> <button class="btn sm" data-lk="${n.id}" title="Give this node a public IPv4 through another machine">IPv4 link</button> <button class="btn sm" data-e="${n.id}">Edit</button>${n.transport === "ssh" ? ` <button class="btn sm" data-r="${n.id}" title="Forget the saved host key">Reset trust</button>` : ""} <button class="btn sm red" data-d="${n.id}">✕</button>` : ""}</td></tr>`));
   if (!canW) return;
   $("#new").onclick = () => nodeForm(null, S.nodes);
   $("#conn").onclick = () => connectNode(S.nodes);
+  $$("[data-lk]", pane).forEach(b => b.onclick = () => ipLink(r.rows.find(x => x.id == b.dataset.lk)));
   $$("[data-ip]", pane).forEach(b => b.onclick = () => ipPool(r.rows.find(x => x.id == b.dataset.ip)));
   $$("[data-e]", pane).forEach(b => b.onclick = () => nodeForm(r.rows.find(x => x.id == b.dataset.e), S.nodes));
   $$("[data-t]", pane).forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = "…"; const x = await api("POST", `/api/admin/nodes/${b.dataset.t}/test`); toast(x.ok ? (x.report.engine_ok ? "Node online" : "Connected, but " + x.report.engine + " is missing") : x.error, !x.ok || !x.report.engine_ok); S.nodes(); });

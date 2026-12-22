@@ -1030,6 +1030,48 @@ def create_app(cfg=None, http=None):
     # ---------------- node enrollment (installer on the node <-> panel) ----------------
     def datadir(): return os.path.dirname(os.path.abspath(cfg["db_path"]))
 
+    # ---------------- IPv4 link: one code connects the machine that has the public IPv4 (relay) with a node that has none ----------------
+    WGKEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+    @app.get("/ipv4-relay.sh")
+    def link_script():
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ipv4-relay.sh"), "rb") as f: data = f.read()
+        r = make_response(data); r.headers["Content-Type"] = "text/plain; charset=utf-8"; return r
+
+    @app.post("/api/admin/nodes/<int:nid>/link", endpoint="a_link_node")
+    @A("admin", rate=(10, 60))
+    def a_link_node(nid):
+        n = db.execute("SELECT id,name FROM nodes WHERE id=?", (nid,)).fetchone()
+        if not n: return err("Node not found", 404)
+        code = secrets.token_urlsafe(18); url = (cfg.get("base_url") or request.host_url).rstrip("/")
+        db.execute("DELETE FROM ip_links WHERE node_id=?", (nid,))
+        db.execute("INSERT INTO ip_links(node_id,code_hash,created,expires) VALUES(?,?,?,?)", (nid, sha(code), now(), now() + 86400))
+        fetch = "curl -fsSL %s/ipv4-relay.sh -o /tmp/ipv4-relay.sh && sudo bash /tmp/ipv4-relay.sh link " % url
+        return ok(relay_cmd=fetch + "relay %s %s" % (url, code), host_cmd=fetch + "host %s %s" % (url, code))
+
+    @app.get("/api/admin/nodes/<int:nid>/link_state", endpoint="a_link_state")
+    @A("admin", rate=(60, 60))
+    def a_link_state(nid):
+        l = db.execute("SELECT * FROM ip_links WHERE node_id=?", (nid,)).fetchone()
+        n = db.execute("SELECT host FROM nodes WHERE id=?", (nid,)).fetchone()
+        return ok(relay=bool(l and l["relay_pub"]), host=bool(l and l["host_pub"]), ip=(l["relay_v4"] if l else ""), node_host=(n["host"] if n else ""))
+
+    @app.post("/api/link/exchange")
+    @api(auth=False, rate=(120, 600))
+    def link_exchange():
+        d = body(); code = str(d.get("code") or "")
+        l = db.execute("SELECT * FROM ip_links WHERE code_hash=? AND expires>?", (sha(code), now())).fetchone() if len(code) >= 20 else None
+        if not l: return err("This link code is wrong or expired. Create a new one in Admin, Nodes.", 403)
+        role, pub = str(d.get("role") or ""), str(d.get("pub") or "")
+        if role not in ("relay", "host") or not WGKEY_RE.match(pub): return err("Bad request")
+        if role == "relay":
+            ep, v4 = str(d.get("ep") or "")[:80], str(d.get("v4") or "")[:20]
+            if not re.match(r"^[0-9a-fA-F:.]{3,45}$", ep): return err("Bad endpoint")
+            db.execute("UPDATE ip_links SET relay_pub=?,relay_ep=?,relay_v4=? WHERE id=?", (pub, ep, v4 if core.IPV4_RE.match(v4) else "", l["id"]))
+            if core.IPV4_RE.match(v4): db.execute("UPDATE nodes SET host=? WHERE id=?", (v4, l["node_id"]))
+            l = db.execute("SELECT * FROM ip_links WHERE id=?", (l["id"],)).fetchone(); return ok(host_pub=l["host_pub"])
+        db.execute("UPDATE ip_links SET host_pub=? WHERE id=?", (pub, l["id"])); l = db.execute("SELECT * FROM ip_links WHERE id=?", (l["id"],)).fetchone()
+        return ok(relay_pub=l["relay_pub"], relay_ep=l["relay_ep"])
+
     @app.post("/api/admin/nodes/enroll", endpoint="a_enroll_node")
     @A("admin", rate=(10, 60))
     def a_enroll_node():
