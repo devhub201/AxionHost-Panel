@@ -64,8 +64,10 @@ def fake_lxd(args, input=None, timeout=0):
     return 0, ""
 w2 = worker.Worker(cfg, db=db2, run=fake_lxd, sleep=lambda x: None); w2.docker_mode = False; w2.sync_ips(force=True); sc2 = sent[-1]
 ck("full NAT: DNAT every port to the VPS", "-d 203.0.113.10 -m comment --comment axp-ip-%d -j DNAT --to-destination 10.9.8.7" % ids[0] in sc2, sc2)
-ck("full NAT: SNAT so the VPS leaves with its IP", "-s 10.9.8.7 -m comment --comment axp-ip-%d -j SNAT --to-source 203.0.113.10" % ids[0] in sc2)
+ck("full NAT: SNAT so the VPS leaves with its IP", "-s 10.9.8.7 $O -m comment --comment axp-ip-%d -j SNAT --to-source 203.0.113.10" % ids[0] in sc2 and "ip rule add from 10.9.8.7 table" in sc2)
 ck("full NAT: forward accepted + old rules cleaned", "iptables -I FORWARD -d 10.9.8.7" in sc2 and "iptables -S FORWARD | grep axp-ip-" in sc2 and "iptables -t nat -S POSTROUTING | grep axp-ip-" in sc2)
+import subprocess as _sp
+ck("full NAT script is valid shell", _sp.run(["sh", "-n"], input=sc2, text=True, capture_output=True).returncode == 0)
 ck("full NAT: no port-22-only rule for that VPS", "-d 203.0.113.10 -p tcp --dport 22" not in sc2)
 db2.execute("UPDATE settings SET v='0' WHERE k='ip_full_nat'"); db2.execute("INSERT OR IGNORE INTO settings(k,v) VALUES('ip_full_nat','0')"); w2.sync_ips(force=True)
 ck("setting off -> back to port 22 only", "-d 203.0.113.10 -p tcp --dport 22" in sent[-1] and "DNAT --to-destination 10.9.8.7" not in sent[-1])

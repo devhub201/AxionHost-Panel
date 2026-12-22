@@ -571,7 +571,8 @@ class Worker(qemu_vm.QemuMixin):
                  "IF=$(ip -4 route show default | awk '{print $5; exit}')",
                  "iptables -t nat -S PREROUTING | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables -t nat $l; done",
                  "iptables -t nat -S POSTROUTING | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables -t nat $l; done",
-                 "iptables -S FORWARD | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables $l; done"]
+                 "iptables -S FORWARD | grep axp-ip- | sed 's/^-A/-D/' | while read -r l; do iptables $l; done",
+                 "while ip rule del priority 200 2>/dev/null; do :; done"]
             full = core.get_settings(self.db).get("ip_full_nat", "1") == "1"
             listen = (n["listen"] or "0.0.0.0")
             for r in rows:
@@ -582,7 +583,10 @@ class Worker(qemu_vm.QemuMixin):
                     t = "axp-ip-%d" % r["id"]
                     L.append('ip -4 addr show | grep -qw "%s" && echo "HAD %s" || { ip addr add %s/32 dev "$IF" && echo "ADDED %s"; }' % (r["ip"], r["ip"], r["ip"], r["ip"]))
                     L.append("iptables -t nat -A PREROUTING -d %s -m comment --comment %s -j DNAT --to-destination %s" % (r["ip"], t, cip))
-                    L.append("iptables -t nat -I POSTROUTING -s %s -m comment --comment %s -j SNAT --to-source %s" % (cip, t, r["ip"]))
+                    # the IP may be delivered through another interface (a transit tunnel): the VPS' answers and traffic must leave through it
+                    L.append('RT=$(ip -4 route get 1.1.1.1 from %s 2>/dev/null | head -1); D=$(printf "%%s" "$RT" | sed -n "s/.* dev \\([^ ]*\\).*/\\1/p"); G=$(printf "%%s" "$RT" | sed -n "s/.* via \\([^ ]*\\).*/\\1/p"); O=""' % r["ip"])
+                    L.append('if [ -n "$D" ] && [ "$D" != "$IF" ] && [ "$D" != lo ]; then ip route flush table %d 2>/dev/null; ip rule add from %s table %d priority 200; ip route add default ${G:+via $G }dev "$D" table %d; O="-o $D"; fi' % (5000 + r["id"], cip, 5000 + r["id"], 5000 + r["id"]))
+                    L.append('iptables -t nat -I POSTROUTING -s %s $O -m comment --comment %s -j SNAT --to-source %s' % (cip, t, r["ip"]))
                     L.append("iptables -I FORWARD -d %s -m comment --comment %s -j ACCEPT; iptables -I FORWARD -s %s -m comment --comment %s -j ACCEPT" % (cip, t, cip, t))
                 elif live:
                     L.append('ip -4 addr show | grep -qw "%s" && echo "HAD %s" || { ip addr add %s/32 dev "$IF" && echo "ADDED %s"; }' % (r["ip"], r["ip"], r["ip"], r["ip"]))
