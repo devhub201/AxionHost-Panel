@@ -23,7 +23,14 @@ relay)
   say "RELAY setup"; install_wg; [ "$DRY" = 1 ] || keys
   WAN=$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}'); WAN=${WAN:-eth0}
   V4=$(curl -4 -s --max-time 6 ifconfig.me 2>/dev/null); V6=$(curl -6 -s --max-time 6 ifconfig.me 2>/dev/null)
-  MATCH="-i $WAN"; SNATACT="-j MASQUERADE"; [ -n "${RELAY_IP:-}" ] && { V4="$RELAY_IP"; MATCH="-d $RELAY_IP"; SNATACT="-j SNAT --to-source $RELAY_IP"; }   # RELAY_IP=<extra public IPv4 on this machine>: use that address instead of the default one
+  MATCH="-i $WAN"; SNATACT="-j MASQUERADE"; OUTDEV=$WAN; EXTRA_UP=""; EXTRA_DOWN=""
+  if [ -n "${RELAY_IP:-}" ]; then       # an extra public IPv4 that is delivered through another interface (e.g. a transit tunnel): answers and the VPS' internet must leave through that interface
+    V4="$RELAY_IP"; MATCH="-d $RELAY_IP"; SNATACT="-j SNAT --to-source $RELAY_IP"
+    RT=$(ip -4 route get 1.1.1.1 from "$RELAY_IP" 2>/dev/null | head -1); RDEV=$(printf '%s' "$RT" | sed -n 's/.* dev \([^ ]*\).*/\1/p'); RGW=$(printf '%s' "$RT" | sed -n 's/.* via \([^ ]*\).*/\1/p'); RDEV=${RDEV:-$WAN}; OUTDEV=$RDEV
+    ok "Public IP $RELAY_IP leaves through $RDEV${RGW:+ (gateway $RGW)}"
+    EXTRA_UP="ip rule add from 10.77.0.0/24 table 177 priority 177; ip route add default ${RGW:+via $RGW }dev $RDEV table 177; iptables -I FORWARD -i $RDEV -o wg0 -j ACCEPT; iptables -I FORWARD -i wg0 -o $RDEV -j ACCEPT"
+    EXTRA_DOWN="ip rule del from 10.77.0.0/24 table 177 priority 177; ip route del default ${RGW:+via $RGW }dev $RDEV table 177; iptables -D FORWARD -i $RDEV -o wg0 -j ACCEPT; iptables -D FORWARD -i wg0 -o $RDEV -j ACCEPT"
+  fi   # RELAY_IP=<extra public IPv4 on this machine>: use that address instead of the default one
   PRIV=$( [ "$DRY" = 1 ] && echo PRIVKEY || cat /etc/wireguard/priv ); PUB=$( [ "$DRY" = 1 ] && echo PUBKEY || cat /etc/wireguard/pub )
   EXISTING=""; [ -f "$CONF" ] && EXISTING=$(awk '/^\[Peer\]/{p=1} p' "$CONF")
   CONTENT="[Interface]
@@ -31,8 +38,8 @@ Address = $RELAY_WG/24
 ListenPort = $WG_PORT
 PrivateKey = $PRIV
 MTU = 1280
-PostUp = iptables -t nat -A PREROUTING $MATCH -p tcp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -A PREROUTING $MATCH -p udp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -A POSTROUTING -o wg0 -j MASQUERADE; iptables -t nat -A POSTROUTING -s 10.77.0.0/24 -o $WAN $SNATACT; iptables -I FORWARD -i $WAN -o wg0 -j ACCEPT; iptables -I FORWARD -i wg0 -o $WAN -j ACCEPT
-PostDown = iptables -t nat -D PREROUTING $MATCH -p tcp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -D PREROUTING $MATCH -p udp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -D POSTROUTING -o wg0 -j MASQUERADE; iptables -t nat -D POSTROUTING -s 10.77.0.0/24 -o $WAN $SNATACT; iptables -D FORWARD -i $WAN -o wg0 -j ACCEPT; iptables -D FORWARD -i wg0 -o $WAN -j ACCEPT
+PostUp = iptables -t nat -A PREROUTING $MATCH -p tcp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -A PREROUTING $MATCH -p udp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -A POSTROUTING -o wg0 -j MASQUERADE; iptables -t nat -A POSTROUTING -s 10.77.0.0/24 -o $OUTDEV $SNATACT; iptables -I FORWARD -i $WAN -o wg0 -j ACCEPT; iptables -I FORWARD -i wg0 -o $WAN -j ACCEPT${EXTRA_UP:+; $EXTRA_UP}
+PostDown = iptables -t nat -D PREROUTING $MATCH -p tcp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -D PREROUTING $MATCH -p udp --dport $PORT_START:$PORT_END -j DNAT --to-destination $HOST_WG; iptables -t nat -D POSTROUTING -o wg0 -j MASQUERADE; iptables -t nat -D POSTROUTING -s 10.77.0.0/24 -o $OUTDEV $SNATACT; iptables -D FORWARD -i $WAN -o wg0 -j ACCEPT; iptables -D FORWARD -i wg0 -o $WAN -j ACCEPT${EXTRA_DOWN:+; $EXTRA_DOWN}
 $EXISTING"
   if [ "$DRY" = 1 ]; then echo "$CONTENT"; else umask 077; echo "$CONTENT" > $CONF; up; fi; ufw_open
   say "Ab HOST (IPv6 wali VPS) par yeh chalao:"
