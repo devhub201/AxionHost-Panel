@@ -138,7 +138,12 @@ def tx(db):
         yield db
         db.execute("COMMIT")
     except BaseException:
-        db.execute("ROLLBACK"); raise
+        # SQLite may already have rolled the transaction back itself (disk I/O error, disk full, busy). A second ROLLBACK
+        # then raises "no transaction is active" and would hide the real error, so only roll back when one is open.
+        try:
+            if db.in_transaction: db.execute("ROLLBACK")
+        except sqlite3.Error: pass
+        raise
 
 def init_db(db):
     db.executescript(SCHEMA)
