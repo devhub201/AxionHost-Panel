@@ -60,7 +60,7 @@ APPS = [
            F("token", "Discord bot token", "password", "", True, secret=True, regex=r"^[A-Za-z0-9._-]{50,120}$"),
            F("gh_token", "GitHub token (only for a private repo)", "password", "", False, secret=True, regex=r"^[A-Za-z0-9_]{20,120}$")]),
  A("minecraft", "Minecraft server (Paper)", "Game hosting", "Fast Paper Minecraft server with the newest or a chosen version. Runs as a service and restarts if it crashes.", ram=2, disk=5, ports=[(25565, "tcp")], web=False, time="3-6 min", icon="M",
-   fields=[F("version", "Minecraft version", "text", "latest", True, regex=r"^(latest|1\.\d{1,2}(\.\d{1,2})?)$", help="latest, or for example 1.21.4"),
+   fields=[F("version", "Minecraft version", "text", "latest", True, regex=r"^(latest|\d{1,2}\.\d{1,2}(\.\d{1,2})?)$", help="latest, or for example 1.21.4 or 26.1.2"),
            F("ram_mb", "Memory for the server (MB)", "number", "1536", True, regex=r"^\d{3,6}$"),
            F("eula", "I accept the Minecraft EULA (aka.ms/MinecraftEULA)", "checkbox", "", True)]),
  A("docker", "Docker Engine", "Developer tools", "Docker and Docker Compose, ready to use. Works inside your VPS because nesting is enabled.", ram=1, disk=3, web=False, time="1-3 min", icon="D", script=""),
@@ -163,19 +163,36 @@ if [ -n "${AX_AUTHKEY:-}" ]; then ax 70 "Joining your network"; tailscale up --a
 else timeout 20 tailscale up --hostname "$(hostname)" 2>&1 | grep -o 'https://login.tailscale.com/[A-Za-z0-9/]*' | head -1 | while read -r u; do res login "$u"; done; res note "Open the login link to add this VPS to your Tailscale network."; fi
 ax 100 "Done"'''
 S["minecraft"] = r'''[ "${AX_EULA:-}" = "1" ] || die "You must accept the Minecraft EULA."
-ax 15 "Installing Java"; need jq screen
-$APT install openjdk-21-jre-headless >/dev/null 2>&1 || $APT install openjdk-17-jre-headless >/dev/null 2>&1 || die "Could not install Java"
-V="$AX_VERSION"; if [ "$V" = latest ]; then V=$(curl -fsS https://api.papermc.io/v2/projects/paper | jq -r '.versions[-1]') || die "Could not reach PaperMC"; fi
-ax 40 "Downloading Paper $V"; B=$(curl -fsS "https://api.papermc.io/v2/projects/paper/versions/$V/builds" | jq -r '.builds[-1].build') || die "Paper has no build for $V"
-[ -n "$B" ] && [ "$B" != null ] || die "Paper has no build for $V"
-mkdir -p /opt/minecraft; cd /opt/minecraft; curl -fsSL -o paper.jar "https://api.papermc.io/v2/projects/paper/versions/$V/builds/$B/downloads/paper-$V-$B.jar" || die "Download failed"
+ax 15 "Installing Java"; need jq screen unzip
+for J in 25 21 17; do $APT install openjdk-$J-jre-headless >/dev/null 2>&1 && JOK=1 && break; done; [ "${JOK:-}" = 1 ] || die "Could not install Java"
+UA="AxionHost-Panel/1.0 (https://github.com/devhub201/AxionHost-Panel)"; PAPI=https://fill.papermc.io/v3/projects/paper
+papi() { curl -fsS --retry 2 -H "User-Agent: $UA" "$@"; }
+# Newest STABLE build of one version (empty when it has none). With ANY=1 any channel is accepted (a version the user typed).
+pick() { papi "$PAPI/versions/$1/builds" 2>/dev/null | jq -c 'def d: .downloads."server:default"; (first(.[] | select(.channel=="STABLE")) // (if env.ANY=="1" then first(.[]) else empty end)) | {id:.id,url:(d.url),sha:(d.checksums.sha256 // "")}' 2>/dev/null; }
+V="$AX_VERSION"; R=""
+if [ "$V" = latest ]; then
+  LIST=$(papi "$PAPI" | jq -r '[.versions | to_entries[] | .value[]] | .[:10][]') || die "Could not reach PaperMC (fill.papermc.io)"
+  [ -n "$LIST" ] || die "PaperMC returned no versions"
+  for C in $LIST; do R=$(pick "$C"); [ -n "$R" ] && V="$C" && break; done
+  [ -n "$R" ] || die "PaperMC has no stable build for its newest versions right now. Try again later or type a version."
+else R=$(ANY=1 pick "$V"); [ -n "$R" ] || die "PaperMC has no build for Minecraft $V. Check the number, or use latest."; fi
+URL=$(printf '%s' "$R" | jq -r .url); B=$(printf '%s' "$R" | jq -r .id); SHA=$(printf '%s' "$R" | jq -r .sha)
+case "$URL" in https://*) ;; *) die "PaperMC gave no download link for $V";; esac
+ax 40 "Downloading Paper $V (build $B)"; mkdir -p /opt/minecraft; cd /opt/minecraft
+curl -fsSL --retry 2 -H "User-Agent: $UA" -o paper.jar "$URL" || die "Download of Paper $V failed"
+[ "$(stat -c %s paper.jar)" -gt 1000000 ] || die "The Paper download is too small, it was not a server file"
+if [ -n "$SHA" ]; then [ "$(sha256sum paper.jar | cut -d' ' -f1)" = "$SHA" ] || die "The Paper download is corrupt (checksum differs). Try again."; fi
+unzip -tq paper.jar >/dev/null 2>&1 || die "The Paper download is not a valid jar"
 echo "eula=true" > eula.txt
-if ! java -version 2>&1 | grep -q 'version "2[1-9]'; then case "$V" in 1.2[1-9]*|1.[3-9][0-9]*) die "Minecraft $V needs Java 21, which this system does not have. Pick an older version or Ubuntu 24.04 / Debian 13.";; esac; fi
 printf '[Socket]\nListenFIFO=/run/minecraft.stdin\nSocketMode=0600\nRemoveOnStop=false\n' > /etc/systemd/system/minecraft.socket
 printf '[Unit]\nDescription=Minecraft (Paper)\nAfter=network.target minecraft.socket\nRequires=minecraft.socket\n[Service]\nWorkingDirectory=/opt/minecraft\nSockets=minecraft.socket\nStandardInput=socket\nStandardOutput=journal\nStandardError=journal\nExecStart=/usr/bin/java -Xms%sM -Xmx%sM -jar paper.jar --nogui\nExecStop=/bin/sh -c "echo stop > /run/minecraft.stdin"\nTimeoutStopSec=60\nRestart=always\nRestartSec=5\n[Install]\nWantedBy=multi-user.target\n' "$AX_RAM_MB" "$AX_RAM_MB" > /etc/systemd/system/minecraft.service
 echo "$V" > /opt/minecraft/.axion_version
 systemctl daemon-reload; systemctl enable --now minecraft >/dev/null 2>&1 || die "The server did not start"
 ax 80 "First start (world generation)"; for _ in $(seq 1 60); do grep -q "Done (" /opt/minecraft/logs/latest.log 2>/dev/null && break; sleep 3; done
+if ! grep -q "Done (" /opt/minecraft/logs/latest.log 2>/dev/null; then
+  W=$(journalctl -u minecraft -n 40 --no-pager 2>/dev/null | grep -iE "UnsupportedClassVersion|requires Java|Java [0-9]+|Exception|Error" | tail -1 | cut -c1-200)
+  die "Minecraft $V did not finish starting. ${W:-Check the console in the Minecraft panel.}"
+fi
 res version "$V"; res note "Open the Minecraft panel from this VPS to manage files, plugins and the console. Files are in /opt/minecraft."; ax 100 "Done"'''
 S["discordbot"] = r'''need git python3 python3-venv python3-pip
 D=/opt/bot; rm -rf "$D"; ax 25 "Downloading the bot"; URL="https://github.com/$AX_REPO.git"
