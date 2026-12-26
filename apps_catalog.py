@@ -188,10 +188,17 @@ printf '[Socket]\nListenFIFO=/run/minecraft.stdin\nSocketMode=0600\nRemoveOnStop
 printf '[Unit]\nDescription=Minecraft (Paper)\nAfter=network.target minecraft.socket\nRequires=minecraft.socket\n[Service]\nWorkingDirectory=/opt/minecraft\nSockets=minecraft.socket\nStandardInput=socket\nStandardOutput=journal\nStandardError=journal\nExecStart=/usr/bin/java -Xms%sM -Xmx%sM -jar paper.jar --nogui\nExecStop=/bin/sh -c "echo stop > /run/minecraft.stdin"\nTimeoutStopSec=60\nRestart=always\nRestartSec=5\n[Install]\nWantedBy=multi-user.target\n' "$AX_RAM_MB" "$AX_RAM_MB" > /etc/systemd/system/minecraft.service
 echo "$V" > /opt/minecraft/.axion_version
 systemctl daemon-reload; systemctl enable --now minecraft >/dev/null 2>&1 || die "The server did not start"
-ax 80 "First start (world generation)"; for _ in $(seq 1 60); do grep -q "Done (" /opt/minecraft/logs/latest.log 2>/dev/null && break; sleep 3; done
+ax 80 "First start (world generation)"; LG=/opt/minecraft/logs/latest.log
+for _ in $(seq 1 200); do
+  grep -q "Done (" $LG 2>/dev/null && break
+  systemctl is-failed --quiet minecraft && [ "$(systemctl show -p NRestarts --value minecraft 2>/dev/null || echo 0)" -ge 3 ] && break
+  PC=$(grep -o "Preparing spawn area: [0-9]*%" $LG 2>/dev/null | tail -n 1 | tr -dc 0-9 || true); LL=$(tail -n 1 $LG 2>/dev/null | cut -c1-70 || true)
+  if [ -n "$PC" ]; then ax $((80 + PC * 17 / 100)) "Preparing the spawn area ${PC}%"; elif [ -n "$LL" ]; then ax 80 "Starting: $LL"; fi
+  sleep 3
+done
 if ! grep -q "Done (" /opt/minecraft/logs/latest.log 2>/dev/null; then
   W=$(journalctl -u minecraft -n 40 --no-pager 2>/dev/null | grep -iE "UnsupportedClassVersion|requires Java|Java [0-9]+|Exception|Error" | tail -1 | cut -c1-200)
-  die "Minecraft $V did not finish starting. ${W:-Check the console in the Minecraft panel.}"
+  die "Minecraft $V did not finish starting within 10 minutes. ${W:-$(tail -n 1 $LG 2>/dev/null | cut -c1-120)}"
 fi
 res version "$V"; res note "Open the Minecraft panel from this VPS to manage files, plugins and the console. Files are in /opt/minecraft."; ax 100 "Done"'''
 S["discordbot"] = r'''need git python3 python3-venv python3-pip
