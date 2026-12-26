@@ -501,6 +501,28 @@ def ip_remove(db, actor, ip_id, ip=""):
         audit(db, actor, "admin.ip.remove", r["node_id"], r["ip"], ip)
 
 
+# ---------- Serververse: a token turns a node into a public-IPv4 node ----------
+SV_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{16,160}$")
+
+def sv_start(db, actor, node_id, token, assign=True, ip="", secret_key=""):
+    n = db.execute("SELECT id,name FROM nodes WHERE id=?", (int(node_id or 0),)).fetchone()
+    if not n: raise OpError("Node not found", 404)
+    token = (token or "").strip()
+    if token and not SV_TOKEN_RE.match(token): raise OpError("That does not look like a Serververse token (letters, numbers, - and _ only)")
+    with tx(db):
+        if db.execute("SELECT 1 FROM sv_tasks WHERE node_id=? AND status IN ('queued','running')", (n["id"],)).fetchone(): raise OpError("Serververse is already being set up on this node")
+        if not token and not db.execute("SELECT 1 FROM sv_tasks WHERE node_id=?", (n["id"],)).fetchone(): raise OpError("Enter the Serververse token")
+        tid = db.execute("INSERT INTO sv_tasks(node_id,token_enc,assign,created,updated) VALUES(?,?,?,?,?)", (n["id"], core.enc(secret_key, token) if token else "", 1 if assign else 0, now(), now())).lastrowid
+        audit(db, actor, "admin.serververse.start", n["id"], "rescan" if not token else "token", ip)
+    return dict(id=tid)
+
+def sv_state(db, node_id):
+    t = db.execute("SELECT * FROM sv_tasks WHERE node_id=? ORDER BY id DESC LIMIT 1", (int(node_id),)).fetchone()
+    n = db.execute("SELECT pub_ip FROM nodes WHERE id=?", (int(node_id),)).fetchone()
+    return dict(task=(dict(id=t["id"], status=t["status"], progress=t["progress"], step=t["step"], log=t["log"], error=t["error"], result=json.loads(t["result"] or "{}"), updated=t["updated"]) if t else None),
+                shared=(n["pub_ip"] if n else "") or "", ips=ip_list(db, node_id))
+
+
 # ---------------- boost + medium performance (free panel) ----------------
 def active_boost(db, s, t=None):
     """The boost currently lifting this server: a BOLTs boost (timed) or the Discord-booster perk (permanent while boosting). None if neither."""

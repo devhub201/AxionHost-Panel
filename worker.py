@@ -1,7 +1,7 @@
 """AxionHost Panel — worker. Runs queued jobs (deploy/start/stop/...) with Docker or LXD (config "backend"), syncs status,
 bills servers, scans for miners. Only whitelisted, validated lxc commands are ever executed (no shell).
 Run:  python worker.py   (systemd: axionhost-worker)"""
-import json, logging, os, re, subprocess, time
+import ipaddress, json, logging, os, re, shlex, subprocess, threading, time
 import core, nodes, ops
 from core import now, tx, add_bolts, audit, geti, dec, enc, CONT_RE, IMG_RE, REMOTE_RE, DOCKER_IMG_RE
 
@@ -185,7 +185,7 @@ class Worker(qemu_vm.QemuMixin):
     def __init__(self, cfg, db=None, run=real_run, sleep=time.sleep):
         self.cfg, self.run, self.sleep = cfg, run, sleep
         self.db = db or core.connect(cfg["db_path"]); core.init_db(self.db)
-        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0, abuse=0, perf=0, nested=0, apps=0)
+        self.last = dict(sync=0, bill=0, scan=0, disk=0, tools=0, nodes=0, stats=0, ports=0, ips=0, abuse=0, perf=0, nested=0, apps=0, sv=0)
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}
@@ -387,8 +387,8 @@ class Worker(qemu_vm.QemuMixin):
         self.provision(s, s["lxc_image"])
         self.db.execute("UPDATE servers SET prov_step=7 WHERE id=?", (s["id"],))
         self.db.execute("UPDATE servers SET status='running',disk_used=NULL,disk_checked=NULL WHERE id=?", (s["id"],))
-        n = self.db.execute("SELECT host FROM nodes WHERE id=?", (s["node_id"],)).fetchone()
-        ops.notify(self.db, s["user_id"], "Your server is ready", "**%s** (%s) is live.\n`ssh root@%s -p %s`\nPassword: panel → Server → Credentials." % (s["name"], s["plan_name"], (n and n["host"]) or "<node-ip>", s["ssh_port"]), "deploy_ok")
+        n = self.db.execute("SELECT host,pub_ip FROM nodes WHERE id=?", (s["node_id"],)).fetchone()
+        ops.notify(self.db, s["user_id"], "Your server is ready", "**%s** (%s) is live.\n`ssh root@%s -p %s`\nPassword: panel → Server → Credentials." % (s["name"], s["plan_name"], core.node_addr(n) or "<node-ip>", s["ssh_port"]), "deploy_ok")
         return "deployed"
 
     def job_reinstall(self, s, p):
@@ -607,6 +607,120 @@ class Worker(qemu_vm.QemuMixin):
                 elif k == "REMOVED": self.db.execute("UPDATE ips SET bound=0 WHERE ip=?", (ip_,))
             self.db.execute("DELETE FROM ips WHERE state='deleting' AND node_id=?", (n["id"],))
 
+    # ---- Serververse: token -> public IPv4 on the node -> pool -> VPS ----
+    SV_CLI = "https://labs-api.serververs.com/api/v0.3/provision/cli"
+    SV_PRIVATE = [ipaddress.ip_network(x) for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")]
+    SV_IP_RE = re.compile(r"^AXIP (\d{1,3}(?:\.\d{1,3}){3})$")
+
+    def sv_script(self, token):
+        """Fixed script run as root on the node. The token only reaches it as a validated, quoted value and is hidden from all output."""
+        return ("set -u\nT=%s\nCLI=%s\n" % (shlex.quote(token or ""), shlex.quote(self.SV_CLI))) + r"""
+ax() { echo "AXP $1 $2"; }
+die() { echo "AXERR $*"; exit 1; }
+[ "$(id -u)" = 0 ] || die "The panel must log in to the node as root."
+if command -v systemd-detect-virt >/dev/null 2>&1; then v=$(systemd-detect-virt -c 2>/dev/null || true); [ -z "$v" -o "$v" = none ] || die "This node is itself a container ($v). Run Serververse on the real host machine, not inside a VPS."; fi
+if [ -n "$T" ]; then
+  ax 10 "Checking the node"
+  command -v curl >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq curl >/dev/null 2>&1; } || true
+  command -v curl >/dev/null 2>&1 || die "curl is missing on the node and could not be installed."
+  ax 25 "Downloading the Serververse tool"
+  curl -fsSL --max-time 40 -o /tmp/sv-transit.new "$CLI" || die "Could not download the Serververse tool. Can the node reach labs-api.serververs.com?"
+  head -n1 /tmp/sv-transit.new | grep -q '^#!' || { rm -f /tmp/sv-transit.new; die "The downloaded Serververse file is not a script."; }
+  install -m 755 /tmp/sv-transit.new /usr/local/bin/sv-transit; rm -f /tmp/sv-transit.new
+  ax 40 "Connecting the tunnel with your token"
+  yes 2>/dev/null | /usr/local/bin/sv-transit install --token "$T" --yes >/tmp/sv-install.log 2>&1; rc=$?
+  sed "s/$T/****/g" /tmp/sv-install.log | tail -n 25 | sed 's/^/AXLOG /'; rm -f /tmp/sv-install.log
+  [ "$rc" = 0 ] || die "Serververse install failed (code $rc). The token may be wrong, already used or revoked."
+else
+  [ -f /etc/wireguard/sv-transit.conf ] || die "Serververse is not installed on this node yet. Enter a token."
+  ax 40 "Reading the existing tunnel"
+  ip link show sv-transit >/dev/null 2>&1 || wg-quick up sv-transit >/dev/null 2>&1 || die "The tunnel sv-transit is installed but could not be started."
+fi
+ax 70 "Waiting for the tunnel to connect"
+h=0; for i in $(seq 1 15); do h=$(wg show sv-transit latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); [ -n "$h" ] && [ "$h" != 0 ] && break; h=0; sleep 2; done
+echo "AXHS $h"
+ax 85 "Reading the public IPs"
+{ sed -nE 's#.*ip addr add ([0-9.]+)/32 dev lo.*#AXIP \1#p' /etc/wireguard/sv-transit.conf; ip -4 -o addr show dev lo 2>/dev/null | awk '{print $4}' | sed 's#/.*##' | grep -v '^127\.' | sed 's/^/AXIP /'; } | sort -u
+grep -i 'sv-transit-subnet' /etc/wireguard/sv-transit.conf 2>/dev/null | head -n 3 | sed 's/^/AXSUB /'
+echo AXDONE
+"""
+
+    def sync_sv(self):
+        t = self.db.execute("SELECT * FROM sv_tasks WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+        if not t: return
+        self.sv_set(t["id"], status="running", progress=2, step="Starting")        # claimed: the loop must not pick it up again
+        # a node install can take a minute: own thread and own DB connection, so VPS jobs keep flowing
+        threading.Thread(target=lambda: Worker(self.cfg, run=self.run, sleep=self.sleep).sv_run(t), name="sv-%d" % t["id"], daemon=True).start()
+
+    def sv_set(self, tid, **kw):
+        kw["updated"] = now(); self.db.execute("UPDATE sv_tasks SET %s WHERE id=?" % ",".join(k + "=?" for k in kw), (*kw.values(), tid))
+
+    def sv_run(self, t):
+        tid = t["id"]; self.sv_set(tid, status="running", progress=3, step="Starting")
+        token = ""
+        try:
+            if t["token_enc"]: token = dec(self.cfg["secret_key"], t["token_enc"])
+            self.on(t["node_id"]); n = self.cur_node
+            if not n: raise JobError("Node not found")
+            rc, out = self._exec(["sh", "-s"], input=self.sv_script(token), timeout=300)
+            self.sv_set(tid, token_enc="")                                          # the token is not needed any more
+            ips, hs, subs, lines = [], 0, [], []
+            for line in out.splitlines():
+                line = line.rstrip()
+                if line.startswith("AXP "):
+                    pc, _, msg = line[4:].partition(" ")
+                    self.sv_set(tid, progress=int(pc) if pc.isdigit() else 0, step=msg[:120])
+                elif line.startswith("AXERR "): raise JobError(line[6:][:300])
+                elif line.startswith("AXHS "): hs = int(line[5:].strip() or 0) if line[5:].strip().isdigit() else 0
+                elif line.startswith("AXSUB "): subs.append(re.sub(r"\s+", " ", line[6:])[:200])
+                elif line.startswith("AXLOG "): lines.append(line[6:][:200])
+                else:
+                    m = self.SV_IP_RE.match(line)
+                    if m: ips.append(m.group(1))
+            if token: self.db.execute("UPDATE sv_tasks SET log=? WHERE id=?", ("\n".join(lines)[-3000:], tid))
+            if rc != 0 and "AXDONE" not in out: raise JobError("The node did not finish: " + (out[-200:] or "no output"))
+            pub = []
+            for i in dict.fromkeys(ips):
+                a = ipaddress.IPv4Address(i)
+                if core.IPV4_RE.match(i) and not (any(a in net for net in self.SV_PRIVATE) or a.is_loopback or a.is_link_local or a.is_multicast or a.is_unspecified): pub.append(i)
+            if not pub: raise JobError("The tunnel is installed but Serververse gave this node no public IPv4. Check your Serververse plan.")
+            if not hs: raise JobError("The tunnel is installed but has not connected yet (no handshake). Nothing was changed on your VPS. Click Retry in a minute.")
+            self.sv_set(tid, progress=90, step="Adding the IPs to the pool")
+            res = self.sv_apply(t, n, pub); res["subnet"] = subs
+            self.sv_set(tid, status="done", progress=100, step="Done", result=json.dumps(res), error="")
+        except Exception as e:
+            msg = (str(e) or e.__class__.__name__)[:400]
+            if token: msg = msg.replace(token, "****")
+            log.warning("serververse task %s failed: %s", tid, msg)
+            self.sv_set(tid, status="failed", token_enc="", error=msg, step="Failed")
+
+    def sv_apply(self, t, n, pub):
+        """IPs into the pool, then to the VPS. With fewer IPs than VPS one IP stays free as the node's shared address (port forwards)."""
+        nid = n["id"]; added = 0
+        with tx(self.db):
+            for ip_ in pub:
+                r = self.db.execute("SELECT node_id FROM ips WHERE ip=?", (ip_,)).fetchone()
+                if r and r["node_id"] != nid: raise JobError("%s is already in the pool of another node" % ip_)
+                if not r: self.db.execute("INSERT INTO ips(node_id,ip,note,created) VALUES(?,?,?,?)", (nid, ip_, "Serververse", now())); added += 1
+        vps = [x["id"] for x in self.db.execute("SELECT id FROM servers WHERE node_id=? AND deleted=0 AND id NOT IN (SELECT server_id FROM ips WHERE server_id IS NOT NULL AND state='ok') ORDER BY (status='running') DESC, id", (nid,))]
+        free = [x["id"] for x in self.db.execute("SELECT id FROM ips WHERE node_id=? AND server_id IS NULL AND state='ok' ORDER BY id", (nid,))]
+        shared_id = None
+        if t["assign"] and vps and free:
+            if len(free) < len(vps): shared_id = free.pop()                    # keep one IP for the VPS that get none: their port forwards use it
+            assigned = 0
+            for sid, iid in zip(vps, free):
+                try: ops.ip_assign(self.db, 0, iid, sid, "", auto=False); assigned += 1
+                except ops.OpError as e: log.warning("serververse: assign to %s failed: %s", sid, e.msg)
+            left = len(vps) - assigned
+        else: assigned, left = 0, len(vps)
+        rest = [x["ip"] for x in self.db.execute("SELECT ip FROM ips WHERE node_id=? AND server_id IS NULL AND state='ok' ORDER BY id", (nid,))]
+        shared = (self.db.execute("SELECT ip FROM ips WHERE id=?", (shared_id,)).fetchone()["ip"] if shared_id else (rest[0] if rest else ""))
+        self.db.execute("UPDATE nodes SET pub_ip=? WHERE id=?", (shared, nid))
+        core.audit(self.db, 0, "admin.serververse", nid, "%d IPs, %d VPS assigned, shared %s" % (len(pub), assigned, shared or "-"))
+        try: self.sync_ips(force=True, only=nid)
+        except Exception: log.warning("serververse: ip sync failed", exc_info=True)
+        return dict(ips=pub, added=added, vps=len(vps), assigned=assigned, without_ip=left, shared=shared)
+
     def job_delete(self, s, p):
         self.tools_reset(s["id"])
         if self.qemu_mode: self.q_delete(s)
@@ -801,7 +915,9 @@ class Worker(qemu_vm.QemuMixin):
     def ptero_prepare(self, s, t, vals):
         """Pick ports, forward them (public == inner, as the AVM installer expects) and build the installer's env file."""
         import apps_catalog as ac
-        n = self.db.execute("SELECT * FROM nodes WHERE id=?", (s["node_id"],)).fetchone(); host = (n["host"] if n else "") or ""
+        n = self.db.execute("SELECT * FROM nodes WHERE id=?", (s["node_id"],)).fetchone(); host = core.node_addr(n)
+        pip = self.db.execute("SELECT ip FROM ips WHERE server_id=? AND state='ok'", (s["id"],)).fetchone()
+        if pip: host = pip["ip"]
         if not host: raise JobError("This node has no public host set. Ask support to set the node host.")
         direct = vals.get("mode") == "direct"; panel_pub = None; fwd = []
         gp = ops._free_ports(self.db, 5)
@@ -1072,7 +1188,7 @@ class Worker(qemu_vm.QemuMixin):
 
     def tick(self):
         n = self.process_jobs(); t = now()
-        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("abuse", 60, self.sync_abuse), ("perf", 30, self.sync_perf), ("nested", 120, self.sync_nested), ("apps", 8, self.sync_apps), ("stats", 60, self.sync_stats)):
+        for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("abuse", 60, self.sync_abuse), ("perf", 30, self.sync_perf), ("nested", 120, self.sync_nested), ("apps", 8, self.sync_apps), ("sv", 3, self.sync_sv), ("stats", 60, self.sync_stats)):
             if t - self.last[name] >= every:
                 self.last[name] = t
                 try: fn()

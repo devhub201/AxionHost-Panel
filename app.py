@@ -91,14 +91,14 @@ def create_app(cfg=None, http=None):
                     lifetime_earned=u["lifetime_earned"])
 
     def srv_dict(r, reveal=False):
-        n = db.execute("SELECT name,location,flag,host,direct_ssh FROM nodes WHERE id=?", (r["node_id"],)).fetchone()
+        n = db.execute("SELECT name,location,flag,host,pub_ip,direct_ssh FROM nodes WHERE id=?", (r["node_id"],)).fetchone()
         d = {k: r[k] for k in ("id", "name", "plan_key", "plan_name", "container", "image_key", "type", "cpu", "ram", "disk", "price", "status",
                                "suspended", "suspend_reason", "ssh_port", "auto_renew", "created_at", "expires_at")}
         d["disk_info"] = core.disk_info(r)
         d["node"] = dict(n) if n else None
         d["direct_ssh"] = bool(n["direct_ssh"]) if n else True
         d["prov_step"] = r["prov_step"] if r["status"] == "provisioning" else None
-        d["ssh"] = ("ssh root@%s -p %s" % (n["host"] or "<node-ip>", r["ssh_port"])) if n and r["ssh_port"] and n["direct_ssh"] else ""
+        d["ssh"] = ("ssh root@%s -p %s" % (core.node_addr(n) or "<node-ip>", r["ssh_port"])) if n and r["ssh_port"] and n["direct_ssh"] else ""
         pip = db.execute("SELECT ip FROM ips WHERE server_id=? AND state='ok'", (r["id"],)).fetchone()
         d["public_ip"] = pip["ip"] if pip else ""
         if pip: d["ssh"] = "ssh root@%s" % pip["ip"]
@@ -448,10 +448,16 @@ def create_app(cfg=None, http=None):
     def server_extras(sid):
         r = own(sid)
         if not r: return err("Server not found", 404)
-        n = db.execute("SELECT host,flag,name FROM nodes WHERE id=?", (r["node_id"],)).fetchone(); s = S()
-        return ok(host=(n and n["host"]) or "", snapshots=[dict(id=x["id"], name=x["name"], status=x["status"], size=x["size"], created=x["created"], note=x["note"]) for x in db.execute("SELECT * FROM snapshots WHERE server_id=? ORDER BY id DESC", (sid,))],
+        n = db.execute("SELECT host,flag,name,pub_ip FROM nodes WHERE id=?", (r["node_id"],)).fetchone(); s = S()
+        return ok(host=host_for(r), snapshots=[dict(id=x["id"], name=x["name"], status=x["status"], size=x["size"], created=x["created"], note=x["note"]) for x in db.execute("SELECT * FROM snapshots WHERE server_id=? ORDER BY id DESC", (sid,))],
                   ports=[dict(id=x["id"], public=x["public_port"], target=x["target_port"], proto=x["proto"], status=x["status"]) for x in db.execute("SELECT * FROM port_forwards WHERE server_id=? ORDER BY id", (sid,))],
                   limits=dict(snapshots=geti(s, "snapshots_per_server"), ports=geti(s, "ports_per_server")), boost=ops.boost_state(db, r), ping=node_ping(r["node_id"]), nested=r["nested_state"] or "")
+
+    def host_for(r):
+        """Address to connect to for a VPS: its own public IP if it has one, else its node's shared address."""
+        pip = db.execute("SELECT ip FROM ips WHERE server_id=? AND state='ok'", (r["id"],)).fetchone()
+        if pip: return pip["ip"]
+        return core.node_addr(db.execute("SELECT host,pub_ip FROM nodes WHERE id=?", (r["node_id"],)).fetchone())
 
     def node_ping(nid, mins=60):
         n = db.execute("SELECT ping_ms,health,seen_at FROM nodes WHERE id=?", (nid,)).fetchone()
@@ -470,11 +476,10 @@ def create_app(cfg=None, http=None):
     def mc_info(sid):
         r = own(sid)
         if not r: return err("Server not found", 404)
-        n = db.execute("SELECT host FROM nodes WHERE id=?", (r["node_id"],)).fetchone()
         t = db.execute("SELECT ports,params FROM app_tasks WHERE server_id=? AND app='minecraft' AND status='done' ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
         run_t = db.execute("SELECT status,progress,step,error FROM app_tasks WHERE server_id=? AND app='minecraft' ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
         ports = [p for p in json.loads(t["ports"] or "[]") if p.get("target") == 25565] if t else []
-        return ok(name=r["name"], vps_status=r["status"], installed=bool(t), host=(n and n["host"]) or "", ports=ports, task=dict(run_t) if run_t else None)
+        return ok(name=r["name"], vps_status=r["status"], installed=bool(t), host=host_for(r), ports=ports, task=dict(run_t) if run_t else None)
 
     @app.post("/api/servers/<int:sid>/mc")
     @api(rate=(120, 60))
@@ -541,8 +546,7 @@ def create_app(cfg=None, http=None):
     def server_apps(sid):
         r = own(sid)
         if not r: return err("Server not found", 404)
-        n = db.execute("SELECT host FROM nodes WHERE id=?", (r["node_id"],)).fetchone()
-        return run(lambda: dict(apps=ops.app_state(db, current()["id"], sid), host=(n and n["host"]) or ""))
+        return run(lambda: dict(apps=ops.app_state(db, current()["id"], sid), host=host_for(r)))
 
     @app.post("/api/servers/<int:sid>/apps")
     @api(rate=(10, 300))
@@ -817,6 +821,15 @@ def create_app(cfg=None, http=None):
     @A("admin", rate=(60, 60))
     def a_ip_unassign(): return run(lambda: ops.ip_unassign(db, current()["id"], body().get("id"), ip()) and None)
 
+    @app.post("/api/admin/nodes/<int:nid>/serververse", endpoint="a_sv_start")
+    @A("admin", rate=(40, 300))
+    def a_sv_start(nid):
+        d = body(); return run(lambda: ops.sv_start(db, current()["id"], nid, str(d.get("token") or ""), bool(d.get("assign", True)), ip(), cfg["secret_key"]))
+
+    @app.get("/api/admin/nodes/<int:nid>/serververse", endpoint="a_sv_state")
+    @A("admin", rate=(90, 60))
+    def a_sv_state(nid): return run(lambda: ops.sv_state(db, nid))
+
     @app.post("/api/admin/giveall")
     @A("owner", rate=(12, 300))
     def a_giveall():
@@ -942,7 +955,7 @@ def create_app(cfg=None, http=None):
         return str(v)
     crud("plans", "key", dict(key=slug, name=txt(40), bolts=nz, invites=pos, cpu=nz, ram=nz, disk=nz, type=oneof("container", "vm"), blurb=txt(140), stock=int, enabled=b01, sort=int, sale_pct=lambda v: max(0, min(90, int(v))), sale_until=lambda v: max(0, int(v))), "plans")
     # ---- nodes: local machine, or any SSH server (VPS / home server / Pinggy tunnel) with a password ----
-    NODE_PUB = ("id", "name", "location", "flag", "host", "lxc_remote", "max_servers", "enabled", "listen", "transport", "ssh_host", "ssh_port", "ssh_user", "direct_ssh",
+    NODE_PUB = ("id", "name", "location", "flag", "host", "pub_ip", "lxc_remote", "max_servers", "enabled", "listen", "transport", "ssh_host", "ssh_port", "ssh_user", "direct_ssh",
                 "cpu_total", "ram_total", "disk_total", "disk_free", "load1", "health", "health_note", "seen_at")
     def node_pub(n):
         d = {k: n[k] for k in NODE_PUB}; d["ssh_pass_set"] = bool(n["ssh_pass_enc"]); d.update(key_auth=bool(n["key_auth"]), enroll_state=n["enroll_state"], engine=n["engine"])

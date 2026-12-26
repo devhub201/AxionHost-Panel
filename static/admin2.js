@@ -99,6 +99,31 @@ async function ipPool(n) {
     $$("[data-as]", m).forEach(b => b.onclick = async () => { const id = prompt("VPS ID to give this IP to (see Admin > VPS):"); if (!id) return; const x = await api("POST", "/api/admin/ips/assign", { id: +b.dataset.as, server: +id }); if (!x.ok) return msg(x.error); toast("Assigned " + x.ip); again(); });
   });
 }
+// Serververse: a token gives this node a public IPv4; the panel puts it in the pool and hands one to every VPS on the node.
+async function svIp(n) {
+  modal(`<h3>Serververse IPv4 for ${esc(n.name)}</h3>
+    <p class="sub">Paste your Serververse token. The panel installs the tunnel on this node, adds the public IPv4 to the pool and gives one to each VPS on the node (all ports open). With fewer IPs than VPS, one IP stays as the node's shared address for port forwards. Run this on the real node, never inside a VPS.</p>
+    <label class="f">Token</label><input class="i" id="svt" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Serververse token (not saved after use)">
+    <label class="f row sp" style="margin-top:14px">Give every VPS on this node its own IP<span class="sw"><input type="checkbox" id="sva" checked><i></i></span></label>
+    <div id="svs" style="margin-top:14px"></div><div class="msg" id="svm"></div>
+    <div class="row" style="margin-top:14px;justify-content:flex-end;gap:8px"><button class="btn sm" id="svp">IP pool</button><button class="btn" data-close>Close</button><button class="btn w" id="svg">Set up</button></div>`, m => {
+    const msg = (t, good) => { const e = $("#svm", m); e.className = "msg" + (good ? " ok" : ""); e.textContent = t; };
+    let busy = false;
+    const draw = st => {
+      const t = st.task, box = $("#svs", m); busy = !!t && (t.status === "queued" || t.status === "running");
+      $("#svg", m).disabled = busy; $("#svg", m).textContent = t && t.status === "failed" ? "Try again" : "Set up";
+      if (!t) { box.innerHTML = '<div class="sub">Not set up on this node yet.</div>'; return; }
+      if (busy) { box.innerHTML = `<progress max="100" value="${t.progress}" style="width:100%"></progress><div class="sub" style="margin-top:6px">${esc(t.step || "Working")} · ${t.progress}%</div>`; return; }
+      if (t.status === "failed") { box.innerHTML = `<div class="msg">${esc(t.error)}</div>${t.log ? `<pre class="sub" style="white-space:pre-wrap;max-height:140px;overflow:auto">${esc(t.log)}</pre>` : ""}<div class="sub">Leave the token empty to re-check an already installed tunnel.</div>`; return; }
+      const r = t.result || {};
+      box.innerHTML = `<div class="msg ok">Done. ${esc((r.ips || []).join(", "))}</div><div class="sub" style="margin-top:6px">${r.assigned || 0} of ${r.vps || 0} VPS got their own IP${r.without_ip ? ` · ${r.without_ip} VPS share <b>${esc(r.shared || "the node IP")}</b> with port forwards` : ""}${r.shared && !r.without_ip ? ` · free IP <b>${esc(r.shared)}</b>` : ""}</div>${(r.subnet || []).length ? `<div class="sub">Routed subnet reported: ${esc(r.subnet.join(" | "))} (not used automatically)</div>` : ""}`;
+    };
+    const poll = async () => { if ($("#ov").hidden) return; const st = await api("GET", `/api/admin/nodes/${n.id}/serververse`); if (st.ok) draw(st); setTimeout(poll, busy ? 2000 : 6000); };
+    $("#svg", m).onclick = async () => { const x = await api("POST", `/api/admin/nodes/${n.id}/serververse`, { token: $("#svt", m).value.trim(), assign: $("#sva", m).checked }); if (!x.ok) return msg(x.error); $("#svt", m).value = ""; msg(""); busy = true; poll(); };
+    $("#svp", m).onclick = () => { closeModal(); ipPool(n); };
+    poll();
+  });
+}
 // "IPv4 link": one code connects the machine that has the public IPv4 with this node (which has none) over WireGuard.
 async function ipLink(n) {
   const x = await api("POST", `/api/admin/nodes/${n.id}/link`); if (!x.ok) { toast(x.error, true); return; }
@@ -117,10 +142,11 @@ S.nodes = async () => {
     tbl(["ID", "Node", "Connection", "Resources", "Servers", "Status", ""], r.rows.map(n => `<tr><td>${n.id}</td><td><b>${esc((n.flag || "") + " " + n.name)}</b><div class="sub">${esc(n.location || "")}</div></td>
       <td>${n.transport === "ssh" ? `<code>${esc(n.ssh_user)}@${esc(n.ssh_host)}:${n.ssh_port}</code>` : "this machine"}</td><td class="sub">${n.cpu_total || "?"} vCPU<br>${gb(n.ram_total)} RAM<br>${gb(n.disk_free)} free</td>
       <td>${n.servers}/${n.max_servers}</td><td>${hp(n.health)}${n.health_note ? `<div class="sub" title="${esc(n.health_note)}">${esc(n.health_note.slice(0, 40))}</div>` : ""}${n.enabled ? "" : '<div class="sub">disabled</div>'}</td>
-      <td style="white-space:nowrap;text-align:right">${canW ? `<button class="btn sm" data-t="${n.id}">Test</button> <button class="btn sm" data-ip="${n.id}">IPs</button> <button class="btn sm" data-lk="${n.id}" title="Give this node a public IPv4 through another machine">IPv4 link</button> <button class="btn sm" data-e="${n.id}">Edit</button>${n.transport === "ssh" ? ` <button class="btn sm" data-r="${n.id}" title="Forget the saved host key">Reset trust</button>` : ""} <button class="btn sm red" data-d="${n.id}">✕</button>` : ""}</td></tr>`));
+      <td style="white-space:nowrap;text-align:right">${canW ? `<button class="btn sm" data-t="${n.id}">Test</button> <button class="btn sm" data-ip="${n.id}">IPs</button> <button class="btn sm" data-sv="${n.id}" title="Give this node a public IPv4 with a Serververse token">Serververse</button> <button class="btn sm" data-lk="${n.id}" title="Give this node a public IPv4 through another machine">IPv4 link</button> <button class="btn sm" data-e="${n.id}">Edit</button>${n.transport === "ssh" ? ` <button class="btn sm" data-r="${n.id}" title="Forget the saved host key">Reset trust</button>` : ""} <button class="btn sm red" data-d="${n.id}">✕</button>` : ""}</td></tr>`));
   if (!canW) return;
   $("#new").onclick = () => nodeForm(null, S.nodes);
   $("#conn").onclick = () => connectNode(S.nodes);
+  $$("[data-sv]", pane).forEach(b => b.onclick = () => svIp(r.rows.find(x => x.id == b.dataset.sv)));
   $$("[data-lk]", pane).forEach(b => b.onclick = () => ipLink(r.rows.find(x => x.id == b.dataset.lk)));
   $$("[data-ip]", pane).forEach(b => b.onclick = () => ipPool(r.rows.find(x => x.id == b.dataset.ip)));
   $$("[data-e]", pane).forEach(b => b.onclick = () => nodeForm(r.rows.find(x => x.id == b.dataset.e), S.nodes));

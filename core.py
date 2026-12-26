@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS ips(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INT
   bound INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ok', created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_ips_node ON ips(node_id, server_id);
 CREATE TABLE IF NOT EXISTS boosts(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, user_id INTEGER NOT NULL, cost INTEGER NOT NULL DEFAULT 0, cpu_add INTEGER NOT NULL DEFAULT 0, ram_add INTEGER NOT NULL DEFAULT 0, starts INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sv_tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER NOT NULL, token_enc TEXT DEFAULT '', assign INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, step TEXT DEFAULT '', log TEXT DEFAULT '', result TEXT DEFAULT '{}', error TEXT DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ip_links(id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER NOT NULL, code_hash TEXT NOT NULL UNIQUE, relay_pub TEXT DEFAULT '', relay_ep TEXT DEFAULT '', relay_v4 TEXT DEFAULT '', host_pub TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mc_cmds(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, user_id INTEGER NOT NULL, op TEXT NOT NULL, args TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'queued', result TEXT DEFAULT '', error TEXT DEFAULT '', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS app_tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL, user_id INTEGER NOT NULL, app TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, step TEXT DEFAULT '', log TEXT DEFAULT '', params TEXT DEFAULT '{}', params_enc TEXT DEFAULT '', result TEXT DEFAULT '{}', error TEXT DEFAULT '', ports TEXT DEFAULT '[]', hidden INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, updated INTEGER NOT NULL);
@@ -155,7 +156,7 @@ def init_db(db):
                                   ("disk_total", "INTEGER"), ("disk_free", "INTEGER"), ("load1", "REAL"), ("health", "TEXT NOT NULL DEFAULT 'unknown'"), ("health_note", "TEXT DEFAULT ''"), ("seen_at", "INTEGER DEFAULT 0"))),
                      ("servers", (("cpu_pct", "REAL"), ("mem_used", "INTEGER"), ("stat_at", "INTEGER"), ("abuse_streak", "INTEGER NOT NULL DEFAULT 0"), ("abuse_flag", "INTEGER NOT NULL DEFAULT 0"), ("prov_step", "INTEGER"), ("perf_sig", "TEXT DEFAULT ''"), ("nested_state", "TEXT DEFAULT ''"))),
                      ("users", (("ref_code", "TEXT"), ("referred_by", "INTEGER"), ("ref_paid", "INTEGER NOT NULL DEFAULT 0"), ("discord_boosting", "INTEGER NOT NULL DEFAULT 0"))),
-                     ("nodes", (("alert_state", "TEXT NOT NULL DEFAULT ''"), ("key_auth", "INTEGER NOT NULL DEFAULT 0"), ("enroll_id", "TEXT DEFAULT ''"), ("enroll_hash", "TEXT DEFAULT ''"), ("enroll_expires", "INTEGER DEFAULT 0"), ("engine", "TEXT DEFAULT ''"), ("enroll_state", "TEXT DEFAULT ''"), ("ping_ms", "REAL")))):
+                     ("nodes", (("alert_state", "TEXT NOT NULL DEFAULT ''"), ("key_auth", "INTEGER NOT NULL DEFAULT 0"), ("enroll_id", "TEXT DEFAULT ''"), ("enroll_hash", "TEXT DEFAULT ''"), ("enroll_expires", "INTEGER DEFAULT 0"), ("engine", "TEXT DEFAULT ''"), ("enroll_state", "TEXT DEFAULT ''"), ("ping_ms", "REAL"), ("pub_ip", "TEXT DEFAULT ''")))):
         have = {r[1] for r in db.execute("PRAGMA table_info(%s)" % tbl)}
         for col, typ in add:
             if col not in have: db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tbl, col, typ))
@@ -255,6 +256,11 @@ def add_bolts(db, uid, delta, reason, ref="", earned=False):
     db.execute("UPDATE users SET bolts=?, lifetime_earned=lifetime_earned+? WHERE id=?", (nb, delta if earned and delta > 0 else 0, uid))
     db.execute("INSERT INTO ledger(user_id,delta,balance,reason,ref,created) VALUES(?,?,?,?,?,?)", (uid, int(delta), nb, reason, ref, now()))
     return nb
+
+def node_addr(n):
+    """Address people connect to on a node: its shared public IPv4 (Serververse) when it has one, else the node host."""
+    try: return (n["pub_ip"] or n["host"] or "") if n else ""
+    except (IndexError, KeyError): return (n["host"] or "") if n else ""
 
 def audit(db, actor, action, target="", detail="", ip=""):
     db.execute("INSERT INTO audit(actor,action,target,detail,ip,created) VALUES(?,?,?,?,?,?)", (actor, action, str(target), str(detail)[:500], ip, now()))
