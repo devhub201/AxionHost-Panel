@@ -501,6 +501,63 @@ def ip_remove(db, actor, ip_id, ip=""):
         audit(db, actor, "admin.ip.remove", r["node_id"], r["ip"], ip)
 
 
+# ---------- SSH keys: log in with a key instead of the root password ----------
+KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com) ([A-Za-z0-9+/]{40,1400}={0,2})(?: ([^\r\n]{0,100}))?$")
+MAX_KEYS = 10
+
+def key_parse(text):
+    """-> (type, b64, comment, fingerprint). Only one public key, in the OpenSSH single-line format."""
+    import base64, hashlib, struct
+    if "PRIVATE KEY" in str(text or ""): raise OpError("That is a PRIVATE key. Never share it. Paste the PUBLIC key (starts with ssh-ed25519 or ssh-rsa).")
+    lines = [l.strip() for l in str(text or "").replace("\r", "").split("\n") if l.strip()]
+    if len(lines) != 1: raise OpError("Paste exactly one public key (one line)")
+    m = KEY_RE.match(lines[0])
+    if not m:
+        if "PRIVATE KEY" in lines[0] or lines[0].startswith("-----"): raise OpError("That is a PRIVATE key. Never share it. Paste the PUBLIC key (starts with ssh-ed25519 or ssh-rsa).")
+        raise OpError("That is not an OpenSSH public key. It should start with ssh-ed25519, ssh-rsa or ecdsa-sha2-...")
+    kt, b64, com = m.group(1), m.group(2), (m.group(3) or "")
+    try: blob = base64.b64decode(b64 + "=" * (-len(b64) % 4), validate=True)
+    except Exception: raise OpError("The key is damaged (bad base64). Copy it again.")
+    if len(blob) < 8: raise OpError("The key is too short")
+    n = struct.unpack(">I", blob[:4])[0]
+    if blob[4:4 + n] != kt.encode(): raise OpError("The key text does not match its type")
+    fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return kt, b64, com, fp
+
+def key_list(db, uid):
+    return [dict(id=r["id"], name=r["name"], fp=r["fp"], type=r["pub"].split(" ")[0], created=r["created"]) for r in db.execute("SELECT * FROM ssh_keys WHERE user_id=? ORDER BY id", (uid,))]
+
+def _push_keys(db, uid):
+    for r in db.execute("SELECT id FROM servers WHERE user_id=? AND status='running' AND deleted=0", (uid,)): queue(db, r["id"], "sshkeys", {})
+
+def key_add(db, uid, name, text, ip=""):
+    kt, b64, com, fp = key_parse(text)
+    name = re.sub(r"[^A-Za-z0-9 _.@+-]", "", (name or com or "my key").strip())[:40] or "my key"
+    with tx(db):
+        if db.execute("SELECT COUNT(*) FROM ssh_keys WHERE user_id=?", (uid,)).fetchone()[0] >= MAX_KEYS: raise OpError("You can keep up to %d keys. Remove one first." % MAX_KEYS)
+        if db.execute("SELECT 1 FROM ssh_keys WHERE user_id=? AND fp=?", (uid, fp)).fetchone(): raise OpError("This key is already added")
+        kid = db.execute("INSERT INTO ssh_keys(user_id,name,pub,fp,created) VALUES(?,?,?,?,?)", (uid, name, kt + " " + b64, fp, now())).lastrowid
+        _push_keys(db, uid); audit(db, uid, "ssh_key.add", kid, fp, ip)
+    return dict(id=kid, fp=fp)
+
+def key_del(db, uid, kid, ip=""):
+    with tx(db):
+        r = db.execute("SELECT fp FROM ssh_keys WHERE id=? AND user_id=?", (int(kid or 0), uid)).fetchone()
+        if not r: raise OpError("Key not found", 404)
+        db.execute("DELETE FROM ssh_keys WHERE id=?", (int(kid),))
+        if not db.execute("SELECT 1 FROM ssh_keys WHERE user_id=?", (uid,)).fetchone(): db.execute("UPDATE servers SET pw_login=1 WHERE user_id=?", (uid,))   # no key left: never lock people out
+        _push_keys(db, uid); audit(db, uid, "ssh_key.del", kid, r["fp"], ip)
+    return {}
+
+def server_pwlogin(db, uid, sid, allow, ip=""):
+    r = owned(db, uid, sid)
+    if not r: raise OpError("Server not found", 404)
+    if r["status"] != "running": raise OpError("Start the server first")
+    if not allow and not db.execute("SELECT 1 FROM ssh_keys WHERE user_id=?", (uid,)).fetchone(): raise OpError("Add an SSH key first, otherwise you would lock yourself out")
+    with tx(db):
+        db.execute("UPDATE servers SET pw_login=? WHERE id=?", (1 if allow else 0, sid)); queue(db, sid, "sshkeys", {}); audit(db, uid, "server.pwlogin", sid, "on" if allow else "off", ip)
+    return dict(pw_login=1 if allow else 0)
+
 # ---------- Serververse: a token turns a node into a public-IPv4 node ----------
 SV_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{16,160}$")
 

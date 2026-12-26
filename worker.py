@@ -297,7 +297,7 @@ class Worker(qemu_vm.QemuMixin):
             pw = dec(self.cfg["secret_key"], s["root_pw_enc"])
             self.dk("exec", "-i", name, "chpasswd", input="root:%s\n" % pw)
             self.dk("exec", "-i", name, "sh", "-c", "bash -s 2>/dev/null || sh -s", input=SSH_SETUP, timeout=420, check=False)
-            self.install_banner(s); self.stage(s, 6)
+            self.install_banner(s); self.apply_keys(s, quiet=True); self.stage(s, 6)
             if self.dk("exec", name, "sh", "-c", "test -x /usr/sbin/sshd", check=False)[0] != 0:
                 raise JobError("sshd could not be installed in the container (no internet from the node, or unsupported image)")
         except Exception:
@@ -379,7 +379,7 @@ class Worker(qemu_vm.QemuMixin):
             pw = dec(self.cfg["secret_key"], s["root_pw_enc"])
             self.lxc("exec", t, "--", "chpasswd", input="root:%s\n" % pw)
             self.lxc("exec", t, "--", "sh", "-c", "bash -s 2>/dev/null || sh -s", input=SSH_SETUP, timeout=420, check=False)
-            self.install_banner(s); self.stage(s, 6)
+            self.install_banner(s); self.apply_keys(s, quiet=True); self.stage(s, 6)
         except Exception:
             self.lxc("delete", t, "--force", check=False, timeout=120); raise
 
@@ -424,7 +424,9 @@ class Worker(qemu_vm.QemuMixin):
             self.db.execute("UPDATE servers SET status=? WHERE id=?", (status, s["id"])); return verb
         self.lxc(verb, self.target(s), timeout=120); self.db.execute("UPDATE servers SET status=? WHERE id=?", (status, s["id"])); return verb
 
-    def job_start(self, s, p): return self.simple(s, "start", "running")
+    def job_start(self, s, p):
+        r = self.simple(s, "start", "running")
+        self.apply_keys(self.db.execute("SELECT * FROM servers WHERE id=?", (s["id"],)).fetchone(), quiet=True); return r
     def job_stop(self, s, p): return self.simple(s, "stop", "stopped")
     def job_restart(self, s, p): return self.simple(s, "restart", "running")
 
@@ -606,6 +608,32 @@ class Worker(qemu_vm.QemuMixin):
                 if k == "ADDED": self.db.execute("UPDATE ips SET bound=1 WHERE ip=?", (ip_,))
                 elif k == "REMOVED": self.db.execute("UPDATE ips SET bound=0 WHERE ip=?", (ip_,))
             self.db.execute("DELETE FROM ips WHERE state='deleting' AND node_id=?", (n["id"],))
+
+    # ---- SSH keys ----
+    def keys_script(self, s):
+        rows = self.db.execute("SELECT pub,fp FROM ssh_keys WHERE user_id=? ORDER BY id", (s["user_id"],)).fetchall()
+        pw = 1 if (s["pw_login"] if "pw_login" in s.keys() else 1) or not rows else 0                      # never turn passwords off without a key
+        keys = "".join("%s axion-%s\n" % (r["pub"], re.sub(r"[^A-Za-z0-9]", "", r["fp"])[6:16]) for r in rows)
+        return ("mkdir -p /root/.ssh; chmod 700 /root/.ssh; touch /root/.ssh/authorized_keys\n"
+                "sed -i '/# axionhost-keys-begin/,/# axionhost-keys-end/d' /root/.ssh/authorized_keys\n"
+                + (("{ echo '# axionhost-keys-begin'; cat <<'AXK'\n%sAXK\necho '# axionhost-keys-end'; } >> /root/.ssh/authorized_keys\n" % keys) if rows else "")
+                + "chmod 600 /root/.ssh/authorized_keys\ntouch /etc/ssh/sshd_config\n"
+                "sed -i '/^#\\?PubkeyAuthentication/d;/^#\\?PasswordAuthentication/d' /etc/ssh/sshd_config\n"
+                "printf 'PubkeyAuthentication yes\\nPasswordAuthentication %s\\n' >> /etc/ssh/sshd_config\n"
+                "(sshd -t 2>/dev/null || /usr/sbin/sshd -t) || { echo AXERR sshd config invalid; exit 1; }\n"
+                "systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || rc-service sshd restart 2>/dev/null || pkill -HUP sshd 2>/dev/null || true\necho AXOK\n") % ("yes" if pw else "no")
+
+    def apply_keys(self, s, quiet=False):
+        try:
+            rc, out = self.vexec(s, self.keys_script(s), timeout=60)
+            if "AXOK" not in out: raise JobError("Could not apply SSH keys: " + (out.strip()[-160:] or "no answer"))
+        except Exception:
+            if not quiet: raise
+            log.warning("ssh keys not applied for %s", s["id"], exc_info=True)
+
+    def job_sshkeys(self, s, p):
+        if s["status"] != "running": return "skipped"
+        self.apply_keys(s)
 
     # ---- Serververse: token -> public IPv4 on the node -> pool -> VPS ----
     SV_CLI = "https://labs-api.serververs.com/api/v0.3/provision/cli"

@@ -93,7 +93,7 @@ def create_app(cfg=None, http=None):
     def srv_dict(r, reveal=False):
         n = db.execute("SELECT name,location,flag,host,pub_ip,direct_ssh FROM nodes WHERE id=?", (r["node_id"],)).fetchone()
         d = {k: r[k] for k in ("id", "name", "plan_key", "plan_name", "container", "image_key", "type", "cpu", "ram", "disk", "price", "status",
-                               "suspended", "suspend_reason", "ssh_port", "auto_renew", "created_at", "expires_at")}
+                               "suspended", "suspend_reason", "ssh_port", "auto_renew", "pw_login", "created_at", "expires_at")}
         d["disk_info"] = core.disk_info(r)
         d["node"] = dict(n) if n else None
         d["direct_ssh"] = bool(n["direct_ssh"]) if n else True
@@ -829,6 +829,24 @@ def create_app(cfg=None, http=None):
     @app.get("/api/admin/nodes/<int:nid>/serververse", endpoint="a_sv_state")
     @A("admin", rate=(90, 60))
     def a_sv_state(nid): return run(lambda: ops.sv_state(db, nid))
+
+    @app.get("/api/ssh-keys")
+    @api(rate=(60, 60))
+    def ssh_keys_list(): return ok(keys=ops.key_list(db, current()["id"]))
+
+    @app.post("/api/ssh-keys")
+    @api(rate=(20, 300))
+    def ssh_keys_add():
+        d = body(); return run(lambda: ops.key_add(db, current()["id"], str(d.get("name") or ""), str(d.get("key") or ""), ip()))
+
+    @app.post("/api/ssh-keys/<int:kid>/delete")
+    @api(rate=(30, 300))
+    def ssh_keys_del(kid): return run(lambda: ops.key_del(db, current()["id"], kid, ip()))
+
+    @app.post("/api/servers/<int:sid>/pwlogin")
+    @api(rate=(20, 300))
+    def server_pwlogin(sid):
+        d = body(); return run(lambda: ops.server_pwlogin(db, current()["id"], sid, bool(d.get("allow")), ip()))
 
     @app.post("/api/admin/giveall")
     @A("owner", rate=(12, 300))
