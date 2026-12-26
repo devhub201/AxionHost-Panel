@@ -6,9 +6,11 @@ ROOT = "/opt/minecraft"
 MAX_EDIT = 400 * 1024
 NAME_RE = re.compile(r"^[A-Za-z0-9_@+. -]{1,120}$")
 JAR_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,100}\.jar$")
+JAR_ANY_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,100}\.jar(\.disabled)?$")
+BK_RE = re.compile(r"^mc-\d{8}-\d{6}\.tar\.gz$")
 CDN_RE = re.compile(r"^https://cdn\.modrinth\.com/data/[A-Za-z0-9/_.%+-]{1,300}\.jar$")
 ADDR_RE = re.compile(r"^[A-Za-z0-9.-]{3,120}(:\d{2,5})?$")
-OPS = ("status", "start", "stop", "restart", "cmd", "ls", "read", "write", "mkdir", "rm", "rename", "plugins", "plugin_install", "plugin_remove", "playit_install", "playit_remove", "addr_set")
+OPS = ("status", "start", "stop", "restart", "cmd", "ls", "read", "write", "mkdir", "rm", "rename", "plugins", "plugin_install", "plugin_remove", "backups", "backup_create", "backup_restore", "backup_delete", "playit_install", "playit_remove", "addr_set")
 
 def rel(p):
     p = str(p or "").strip().strip("/")
@@ -29,7 +31,15 @@ V=$(cat "$R/.axion_version" 2>/dev/null | head -1); [ -n "$V" ] || V=$(grep -m1 
 echo "VER $V"
 echo "PORT $(grep -s '^server-port=' "$R/server.properties" | head -1 | cut -d= -f2)"
 echo "INPUT $([ -p /run/minecraft.stdin ] && echo 1 || echo 0)"
-echo "RAM $(ps -o rss= -C java 2>/dev/null | awk '{s+=$1} END{print int(s/1024)}')"
+MP=$(systemctl show -p MainPID --value minecraft 2>/dev/null); [ "${MP:-0}" -gt 0 ] 2>/dev/null || MP=""
+echo "RAM $([ -n "$MP" ] && ps -o rss= -p "$MP" 2>/dev/null | awk '{s+=$1} END{print int(s/1024)}' || echo 0)"
+echo "XMX $(grep -o -- '-Xmx[0-9]*M' /etc/systemd/system/minecraft.service 2>/dev/null | head -1 | tr -dc 0-9)"
+echo "CPU $([ -n "$MP" ] && ps -o %cpu= -p "$MP" 2>/dev/null | awk '{printf "%.0f", $1}')"
+echo "UPT $([ -n "$MP" ] && ps -o etimes= -p "$MP" 2>/dev/null | tr -d ' ')"
+DU=/run/axion_mc_du; if [ ! -f $DU ] || [ $(( $(date +%s) - $(stat -c %Y $DU 2>/dev/null || echo 0) )) -gt 90 ]; then timeout 8 du -sm "$R" 2>/dev/null | cut -f1 > $DU.t; mv -f $DU.t $DU 2>/dev/null; fi
+echo "DISK $(head -1 $DU 2>/dev/null)"
+PLN=""; if [ "$(systemctl is-active minecraft 2>/dev/null)" = active ]; then PLN=$(tail -n 4000 "$R/logs/latest.log" 2>/dev/null | awk '/Done \(/{delete a} / joined the game$/{n=$0; sub(/^.*: /,"",n); sub(/ joined the game$/,"",n); a[n]=1} / left the game$/{n=$0; sub(/^.*: /,"",n); sub(/ left the game$/,"",n); delete a[n]} END{for(k in a) printf "%s,", k}'); fi
+echo "PLAYERS ${PLN%,}"
 echo "ADDR $(head -c 120 "$R/.axion_addr" 2>/dev/null | head -1)"
 echo "PLAYIT_BIN $([ -x /usr/local/bin/playit ] && echo 1 || echo 0)"
 echo "PLAYIT $(systemctl is-active playit 2>/dev/null | head -1)"
@@ -37,7 +47,23 @@ PL=$(journalctl -u playit -n 300 --no-pager 2>/dev/null)
 echo "CLAIM $(printf '%s\n' "$PL" | grep -o 'https://playit\.gg/[A-Za-z0-9/_?=&-]*' | tail -1)"
 echo "TUNNEL $(printf '%s\n' "$PL" | grep -oE '[a-z0-9-]+(\.[a-z0-9-]+)*\.(ply\.gg|joinmc\.link|playit\.plus)(:[0-9]+)?' | tail -1)"
 echo AXMC_LOG
-if [ -f "$R/logs/latest.log" ]; then tail -n 80 "$R/logs/latest.log"; else journalctl -u minecraft -n 80 --no-pager 2>/dev/null; fi
+if [ -f "$R/logs/latest.log" ]; then tail -n 160 "$R/logs/latest.log"; else journalctl -u minecraft -n 160 --no-pager 2>/dev/null; fi
+'''
+BACKUP_CREATE = r'''B=/opt/minecraft-backups; mkdir -p $B; chmod 700 $B
+NEED=$(du -sm "$R" 2>/dev/null | cut -f1); AV=$(df -Pm "$B" 2>/dev/null | awk 'NR==2{print $4}')
+[ "${AV:-0}" -gt $(( ${NEED:-0} + 100 )) ] || { echo "AXMC_ERR Not enough free disk space for a backup (the server is about ${NEED:-?} MB)"; exit 0; }
+if [ -p /run/minecraft.stdin ] && [ "$(systemctl is-active minecraft 2>/dev/null)" = active ]; then echo "save-all flush" | timeout 5 tee /run/minecraft.stdin >/dev/null; sleep 4; fi
+F=$B/mc-$(date +%Y%m%d-%H%M%S).tar.gz
+tar -czf "$F.part" -C "$R" --exclude=./logs --exclude=./cache . 2>/dev/null; RC=$?
+if [ "$RC" -le 1 ] && [ -s "$F.part" ]; then mv -f "$F.part" "$F"; else rm -f "$F.part"; echo "AXMC_ERR The backup could not be written (disk full?)"; exit 0; fi
+ls -1t $B/mc-*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f
+echo AXMC_OK
+'''
+BACKUP_RESTORE = r'''F=/opt/minecraft-backups/"$(basename %s)"; [ -f "$F" ] || { echo "AXMC_ERR Backup not found"; exit 0; }
+tar -tzf "$F" >/dev/null 2>&1 || { echo "AXMC_ERR This backup file is damaged and was not restored"; exit 0; }
+systemctl stop minecraft >/dev/null 2>&1; sleep 2
+tar -xzf "$F" -C "$R" || { systemctl start minecraft >/dev/null 2>&1; echo "AXMC_ERR Restore failed half way. The server was started again."; exit 0; }
+systemctl start minecraft >/dev/null 2>&1; echo AXMC_OK
 '''
 PLAYIT_UNIT = r'''[Unit]
 Description=playit.gg tunnel
@@ -60,7 +86,7 @@ def build(op, a):
     if op == "cmd":
         c = str(a.get("cmd", "")).strip().lstrip("/")
         if not re.match(r"^[ -~]{1,200}$", c): raise ValueError("Type a command (plain text, up to 200 characters)")
-        return HEAD + '[ -p /run/minecraft.stdin ] || { echo "AXMC_ERR Console input is not set up on this server. Reinstall the Minecraft server once to turn it on."; exit 0; }\nprintf "%%s\\n" %s > /run/minecraft.stdin; echo AXMC_OK\n' % q(c)
+        return HEAD + '[ -p /run/minecraft.stdin ] || { echo "AXMC_ERR Console input is not set up on this server. Reinstall the Minecraft server once to turn it on."; exit 0; }\nprintf "%%s\\n" %s | timeout 5 tee /run/minecraft.stdin >/dev/null; echo AXMC_OK\n' % q(c)
     if op == "ls":
         p = rel(a.get("path"))
         return HEAD + 'path %s; [ -d "$P" ] || { echo "AXMC_ERR Folder not found"; exit 0; }\necho AXMC_OK\nfind "$P" -maxdepth 1 -mindepth 1 -printf \'%%y\\t%%s\\t%%T@\\t%%f\\n\' 2>/dev/null | sort -t"$(printf \'\\t\')" -k1,1 -k4,4\n' % q(p)
@@ -91,15 +117,22 @@ def build(op, a):
         f, t = rel(a.get("path")), rel(a.get("to"))
         if not f or not t: raise ValueError("Give the new name")
         return HEAD + 'path %s; F=$P; path %s; [ -e "$F" ] || { echo "AXMC_ERR Not found"; exit 0; }\n[ ! -e "$P" ] || { echo "AXMC_ERR That name is already used"; exit 0; }\nmv -- "$F" "$P" && echo AXMC_OK\n' % (q(f), q(t))
-    if op == "plugins": return HEAD + 'mkdir -p "$R/plugins"; echo AXMC_OK\nfind "$R/plugins" -maxdepth 1 -name \'*.jar\' -printf \'%s\\t%f\\n\' | sort -t"$(printf \'\\t\')" -k2\n'
+    if op == "plugins": return HEAD + 'mkdir -p "$R/plugins"; echo AXMC_OK\nfind "$R/plugins" -maxdepth 1 \\( -name \'*.jar\' -o -name \'*.jar.disabled\' \\) -printf \'%s\\t%f\\n\' | sort -t"$(printf \'\\t\')" -k2\n'
     if op == "plugin_install":
         url, name = str(a.get("url", "")), str(a.get("name", ""))
         if not CDN_RE.match(url) or not JAR_RE.match(name): raise ValueError("Only .jar files from Modrinth can be installed here")
         return HEAD + 'mkdir -p "$R/plugins"; T=$(mktemp); curl -fsSL --max-time 120 --max-filesize 80000000 -o "$T" %s || { rm -f "$T"; echo "AXMC_ERR Download failed"; exit 0; }\nhead -c 4 "$T" | grep -q PK || { rm -f "$T"; echo "AXMC_ERR That is not a plugin file"; exit 0; }\nmv -f "$T" "$R/plugins/"%s && chmod 644 "$R/plugins/"%s && echo AXMC_OK\n' % (q(url), q(name), q(name))
     if op == "plugin_remove":
         name = str(a.get("name", ""))
-        if not JAR_RE.match(name): raise ValueError("Bad plugin name")
+        if not JAR_ANY_RE.match(name): raise ValueError("Bad plugin name")
         return HEAD + 'rm -f -- "$R/plugins/"%s && echo AXMC_OK\n' % q(name)
+    if op == "backups": return HEAD + 'mkdir -p /opt/minecraft-backups; echo AXMC_OK\nfind /opt/minecraft-backups -maxdepth 1 -name \'mc-*.tar.gz\' -printf \'%s\\t%T@\\t%f\\n\' | sort -t"$(printf \'\\t\')" -k3 -r\n'
+    if op == "backup_create": return HEAD + BACKUP_CREATE
+    if op in ("backup_restore", "backup_delete"):
+        n = str(a.get("name", ""))
+        if not BK_RE.match(n): raise ValueError("Bad backup name")
+        if op == "backup_delete": return HEAD + 'rm -f -- "/opt/minecraft-backups/"%s && echo AXMC_OK\n' % q(n)
+        return HEAD + BACKUP_RESTORE % q(n)
     if op == "playit_install":
         tag = "AXU" + secrets.token_hex(6)
         return HEAD + ('case "$(uname -m)" in x86_64) B=playit-linux-amd64;; aarch64|arm64) B=playit-linux-aarch64;; *) echo "AXMC_ERR playit has no agent for this CPU"; exit 0;; esac\n'

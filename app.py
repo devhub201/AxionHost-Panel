@@ -129,7 +129,7 @@ def create_app(cfg=None, http=None):
     def headers(resp):
         resp.headers["X-Content-Type-Options"] = "nosniff"; resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "same-origin"
-        resp.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://cdn.discordapp.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        resp.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://cdn.discordapp.com https://*.googleusercontent.com https://cdn.modrinth.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         if cfg["cookie_secure"]: resp.headers["Strict-Transport-Security"] = "max-age=31536000"
         if request.path.startswith("/api/"): resp.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/static/") and request.path.endswith((".css", ".js", ".svg")) and resp.status_code == 200 and not core.paid_mode(db):
@@ -485,6 +485,7 @@ def create_app(cfg=None, http=None):
         if r["suspended"]: return err("Server is suspended", 403)
         if r["status"] != "running": return err("Start the VPS first")
         if not mc_installed(sid): return err("Install the Minecraft server first (Apps tab)")
+        request.max_content_length = 700 * 1024                    # file saves/uploads are up to 400 KB (base64 is a third bigger); the global limit is 256 KB
         d = body(); op = str(d.get("op", "")); args = d.get("args") if isinstance(d.get("args"), dict) else {}
         try: mc_ops.build(op, args)
         except ValueError as e: return err(str(e))
@@ -493,7 +494,7 @@ def create_app(cfg=None, http=None):
             if db.execute("SELECT COUNT(*) FROM mc_cmds WHERE server_id=? AND status IN ('queued','running')", (sid,)).fetchone()[0] >= 6: return err("Too many requests at once. Wait a moment.")
             cid = db.execute("INSERT INTO mc_cmds(server_id,user_id,op,args,created) VALUES(?,?,?,?,?)", (sid, current()["id"], op, json.dumps(args), now())).lastrowid
             ops.queue(db, sid, "mc", dict(cmd=cid))
-        if op in ("start", "stop", "restart", "rm", "write", "plugin_install", "plugin_remove", "playit_install", "playit_remove"): audit(db, current()["id"], "mc." + op, sid, str(args.get("path") or args.get("name") or "")[:80], ip())
+        if op in ("start", "stop", "restart", "rm", "write", "rename", "plugin_install", "plugin_remove", "backup_create", "backup_restore", "backup_delete", "playit_install", "playit_remove"): audit(db, current()["id"], "mc." + op, sid, str(args.get("path") or args.get("name") or "")[:80], ip())
         return ok(id=cid)
 
     @app.get("/api/servers/<int:sid>/mc/<int:cid>")
@@ -514,7 +515,7 @@ def create_app(cfg=None, http=None):
     def mc_plugin_search(sid):
         if not own(sid): return err("Server not found", 404)
         q = (request.args.get("q") or "").strip()[:60]; gv = (request.args.get("gv") or "").strip()
-        facets = [["project_type:plugin"], ["categories:paper", "categories:spigot", "categories:bukkit"]] + ([["versions:" + gv]] if re.match(r"^1\.\d{1,2}(\.\d{1,2})?$", gv) else [])
+        facets = [["project_type:plugin"], ["categories:paper", "categories:spigot", "categories:bukkit"]] + ([["versions:" + gv]] if re.match(r"^\d{1,2}\.\d{1,2}(\.\d{1,2})?$", gv) else [])
         try: d = modrinth("/search", dict(query=q, limit=12, index="downloads" if not q else "relevance", facets=json.dumps(facets)))
         except Exception: return err("Modrinth did not answer. Try again in a minute.", 502)
         return ok(hits=[dict(id=h["project_id"], slug=h["slug"], title=h["title"], desc=(h.get("description") or "")[:160], icon=h.get("icon_url") or "", downloads=h.get("downloads", 0), author=h.get("author", "")) for h in d.get("hits", [])])
@@ -526,7 +527,7 @@ def create_app(cfg=None, http=None):
         pid = request.args.get("id") or ""; gv = (request.args.get("gv") or "").strip()
         if not re.match(r"^[A-Za-z0-9]{6,12}$", pid): return err("Bad plugin id")
         p = dict(loaders=json.dumps(["paper", "spigot", "bukkit"]))
-        if re.match(r"^1\.\d{1,2}(\.\d{1,2})?$", gv): p["game_versions"] = json.dumps([gv])
+        if re.match(r"^\d{1,2}\.\d{1,2}(\.\d{1,2})?$", gv): p["game_versions"] = json.dumps([gv])
         try: vs = modrinth("/project/%s/version" % pid, p)
         except Exception: return err("Modrinth did not answer. Try again in a minute.", 502)
         for v in vs:

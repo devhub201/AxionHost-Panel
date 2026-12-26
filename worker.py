@@ -189,6 +189,7 @@ class Worker(qemu_vm.QemuMixin):
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}
+        self.lane = None                                    # None = every job (tests); "main" = all but Minecraft panel jobs; "mc" = only those
         self.datadir = os.path.dirname(os.path.abspath(cfg["db_path"]))
 
     # ---- which machine a command runs on (local, or a remote node over SSH) ----
@@ -322,7 +323,8 @@ class Worker(qemu_vm.QemuMixin):
 
     def process_jobs(self, limit=20):
         n = 0
-        for j in self.db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT ?", (limit,)).fetchall():
+        flt = " AND action='mc'" if self.lane == "mc" else " AND action!='mc'" if self.lane == "main" else ""
+        for j in self.db.execute("SELECT * FROM jobs WHERE status='queued'" + flt + " ORDER BY id LIMIT ?", (limit,)).fetchall():
             cur = self.db.execute("UPDATE jobs SET status='running',attempts=attempts+1,updated=? WHERE id=? AND status='queued'", (now(), j["id"]))
             if cur.rowcount != 1: continue
             s = self.db.execute("SELECT * FROM servers WHERE id=?", (j["server_id"],)).fetchone()
@@ -755,7 +757,7 @@ class Worker(qemu_vm.QemuMixin):
         try:
             script = mc_ops.build(c["op"], json.loads(c["args"] or "{}"))
             if s["status"] != "running": raise JobError("Start the VPS first")
-            rc, out = self.vexec(s, script, timeout=150)
+            rc, out = self.vexec(s, script, timeout=900 if c["op"].startswith("backup") else 150)
             ok, text = mc_ops.parse(out)
         except Exception as e: ok, text = False, str(e)[:300]
         self.db.execute("UPDATE mc_cmds SET status=?,result=?,error=? WHERE id=?", ("done" if ok else "failed", text if ok else "", "" if ok else text, c["id"]))
@@ -1077,8 +1079,20 @@ class Worker(qemu_vm.QemuMixin):
                 except Exception: log.exception("%s failed", name)
         return n
 
+    def mc_loop(self):
+        """Fast lane for the Minecraft panel (status, console, files). Without it every click waited behind installs, LXD calls and syncs."""
+        self.lane = "mc"
+        while True:
+            try: busy = self.process_jobs(limit=5)
+            except Exception: log.exception("mc lane failed"); busy = 0
+            self.sleep(0.15 if busy else 0.4)
+
+    MC_LANES = 3
     def loop(self):
-        self.recover(); log.info("worker started")
+        self.recover(); self.lane = "main"; log.info("worker started")
+        import threading
+        for i in range(self.MC_LANES):
+            threading.Thread(target=Worker(self.cfg, run=self.run, sleep=self.sleep).mc_loop, name="mc-lane-%d" % i, daemon=True).start()
         while True:
             try: busy = self.tick()
             except Exception: log.exception("tick failed"); busy = 0

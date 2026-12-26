@@ -47,4 +47,24 @@ st, j = cu.j("post", "/api/servers/%d/mc" % sid, dict(op="ls", args=dict(path="n
 st, j = cu.j("get", "/api/servers/%d/mc/%d" % (sid, j["id"])); ck("error surfaced", j["status"] == "failed" and "Folder not found" in j["error"], j)
 for op, a in [("status", {}), ("ls", {"path": "plugins"}), ("read", {"path": "server.properties"}), ("write", {"path": "a.txt", "data_b64": "aGk="}), ("playit_install", {}), ("cmd", {"cmd": "say hi"}), ("plugin_install", {"url": "https://cdn.modrinth.com/data/abc/versions/x/p.jar", "name": "p.jar"}), ("rename", {"path": "a", "to": "b"})]:
     r = subprocess.run(["sh", "-n"], input=mc_ops.build(op, a), text=True, capture_output=True); ck("sh -n " + op, r.returncode == 0, r.stderr)
+
+# ---- fast lane: the main worker leaves Minecraft panel jobs to the mc lane, and the other way round ----
+st, j = cu.j("post", "/api/servers/%d/mc" % sid, dict(op="status")); lane_cid = j["id"]
+ran = []
+def run_l(args, input=None, timeout=0): ran.append(1); return 0, "AXMC_OK\nSTATE active\n"
+wm = worker.Worker(cfg, db=db, run=run_l, sleep=lambda x: None); wm.docker_mode = True; wm.lane = "main"; wm.process_jobs()
+ck("main lane does not take mc jobs", db.execute("SELECT status FROM mc_cmds WHERE id=?", (lane_cid,)).fetchone()[0] == "queued" and not ran)
+wl = worker.Worker(cfg, db=db, run=run_l, sleep=lambda x: None); wl.docker_mode = True; wl.lane = "mc"; wl.process_jobs()
+ck("mc lane takes it", db.execute("SELECT status FROM mc_cmds WHERE id=?", (lane_cid,)).fetchone()[0] == "done" and ran)
+# ---- a 400 KB file must get through (global body limit is 256 KB) ----
+import base64
+big = base64.b64encode(b"x" * (390 * 1024)).decode()
+st, j = cu.j("post", "/api/servers/%d/mc" % sid, dict(op="write", args=dict(path="big.txt", data_b64=big))); ck("390 KB write accepted", st == 200, (st, str(j)[:120]))
+st, j = cu.j("post", "/api/servers/%d/mc" % sid, dict(op="write", args=dict(path="huge.txt", data_b64=base64.b64encode(b"x" * (450 * 1024)).decode()))); ck("450 KB write refused", st in (400, 413), (st, str(j)[:120]))
+# ---- backups + plugin switch ----
+for op, a in [("backups", {}), ("backup_create", {}), ("backup_restore", {"name": "mc-20261225-101500.tar.gz"}), ("backup_delete", {"name": "mc-20261225-101500.tar.gz"}), ("plugin_remove", {"name": "x.jar.disabled"})]:
+    st, j = cu.j("post", "/api/servers/%d/mc" % sid, dict(op=op, args=a)); ck("accepts " + op, st == 200, (st, j))
+for bad in (dict(op="backup_restore", args=dict(name="../../etc/passwd")), dict(op="backup_delete", args=dict(name="mc-1.tar.gz")), dict(op="plugin_remove", args=dict(name="x.sh"))):
+    st, j = cu.j("post", "/api/servers/%d/mc" % sid, bad); ck("rejects %s" % json.dumps(bad)[:60], st == 400, (st, j))
+
 print("minecraft panel tests: %d passed, %d failed" % (P, F)); sys.exit(1 if F else 0)
