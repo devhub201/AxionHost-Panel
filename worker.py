@@ -618,7 +618,7 @@ class Worker(qemu_vm.QemuMixin):
 ax() { echo "AXP $1 $2"; }
 die() { echo "AXERR $*"; exit 1; }
 [ "$(id -u)" = 0 ] || die "The panel must log in to the node as root."
-if command -v systemd-detect-virt >/dev/null 2>&1; then v=$(systemd-detect-virt -c 2>/dev/null || true); [ -z "$v" -o "$v" = none ] || die "This node is itself a container ($v). Run Serververse on the real host machine, not inside a VPS."; fi
+if [ -e /dev/net/tun ] || modprobe tun >/dev/null 2>&1; then :; else die "This node has no /dev/net/tun. A WireGuard tunnel needs it (in LXC enable security.nesting and add a tun device)."; fi
 if [ -n "$T" ]; then
   ax 10 "Checking the node"
   command -v curl >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq curl >/dev/null 2>&1; } || true

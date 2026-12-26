@@ -102,7 +102,7 @@ async function ipPool(n) {
 // Serververse: a token gives this node a public IPv4; the panel puts it in the pool and hands one to every VPS on the node.
 async function svIp(n) {
   modal(`<h3>Serververse IPv4 for ${esc(n.name)}</h3>
-    <p class="sub">Paste your Serververse token. The panel installs the tunnel on this node, adds the public IPv4 to the pool and gives one to each VPS on the node (all ports open). With fewer IPs than VPS, one IP stays as the node's shared address for port forwards. Run this on the real node, never inside a VPS.</p>
+    <p class="sub">Paste your Serververse token. The panel installs the tunnel on this node, adds the public IPv4 to the pool and gives one to each VPS on the node (all ports open). With fewer IPs than VPS, one IP stays as the node's shared address for port forwards.</p>
     <label class="f">Token</label><input class="i" id="svt" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Serververse token (not saved after use)">
     <label class="f row sp" style="margin-top:14px">Give every VPS on this node its own IP<span class="sw"><input type="checkbox" id="sva" checked><i></i></span></label>
     <div id="svs" style="margin-top:14px"></div><div class="msg" id="svm"></div>
