@@ -191,7 +191,7 @@ class Worker(qemu_vm.QemuMixin):
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}
-        self.heal_at = {}
+        self.heal_at = {}; self.relief_at = {}; self.freeze_at = {}
         self.lane = None                                    # None = every job (tests); "main" = all but Minecraft panel jobs; "mc" = only those
         self.datadir = os.path.dirname(os.path.abspath(cfg["db_path"]))
 
@@ -871,6 +871,50 @@ echo AXDONE
             if rc == 1: self.tool_set(s["id"], t["kind"], "stopped", "", "ended (Pinggy free tunnels last about an hour)" if t["kind"] == "pinggy" else "ended")
 
     # ---- node health + per-VPS live usage ----
+    CLEAN_SH = r"""
+# safe space reclaim only: logs, package cache, temp files, old LXD DB dumps. Never touches VPS data.
+journalctl --vacuum-size=50M >/dev/null 2>&1 || true
+apt-get clean >/dev/null 2>&1 || true
+rm -rf /var/tmp/.axwt /tmp/.w /var/cache/apt/archives/*.deb 2>/dev/null || true
+find /var/log -type f \( -name '*.gz' -o -name '*.[0-9]' -o -name '*.old' \) -delete 2>/dev/null || true
+for f in /root/lxd-database.broken-* /root/lxd-db-*; do [ -e "$f" ] && ls -1dt /root/lxd-db-* 2>/dev/null | tail -n +3 | grep -qx "$f" && rm -rf "$f"; done 2>/dev/null || true
+sync; echo AXOK
+"""
+
+    def quota_relief(self, n, h):
+        """Node out of space (or provider quota hit): clean safe stuff; if still full, pause the biggest VPS so the engine survives. Resumes by itself."""
+        st = core.get_settings(self.db)
+        if str(st.get("auto_quota_guard", "1")) != "1": return
+        nid = n["id"]; t = now()
+        free = h["disk_free"]; full = (not h.get("write_ok", True)) or (free is not None and free < 1.5 * core.GB)
+        tag = "disk: node full (auto)"
+        if not full:
+            if free is not None and free > 6 * core.GB and h.get("write_ok", True):
+                rows = self.db.execute("SELECT id FROM servers WHERE node_id=? AND deleted=0 AND suspended=1 AND suspend_reason=?", (nid, tag)).fetchall()
+                for r in rows:
+                    self.db.execute("UPDATE servers SET suspended=0,suspend_reason='' WHERE id=?", (r["id"],)); ops.queue(self.db, r["id"], "start")
+                    audit(self.db, None, "node.quota_resume", r["id"], "node has space again", "")
+            return
+        if t - self.relief_at.get(nid, 0) < 120: return
+        self.relief_at[nid] = t
+        try: rc, out = self._exec(["sh", "-s"], input=self.CLEAN_SH, timeout=120)
+        except JobError as e: rc, out = 255, str(e)
+        try: rc2, out2 = self._exec(["sh", "-s"], input=nodes.health_script(self.cfg.get("lxc_bin")), timeout=45)
+        except JobError: rc2, out2 = 255, ""
+        h2 = nodes.parse_health(out2) if rc2 == 0 else h
+        free2 = h2["disk_free"]
+        if h2.get("write_ok", True) and (free2 is None or free2 >= 1.5 * core.GB):
+            audit(self.db, None, "node.quota_fix", nid, "cleaned logs/caches; node writable again", ""); return
+        if t - self.freeze_at.get(nid, 0) < 600: return
+        v = self.db.execute("SELECT s.*,COALESCE(s.disk_used,0) du FROM servers s WHERE s.node_id=? AND s.deleted=0 AND s.status='running' AND s.suspended=0 ORDER BY du DESC LIMIT 1", (nid,)).fetchone()
+        if not v: return
+        self.freeze_at[nid] = t
+        with tx(self.db):
+            self.db.execute("UPDATE servers SET suspended=1,suspend_reason=? WHERE id=?", (tag, v["id"])); ops.queue(self.db, v["id"], "stop")
+            audit(self.db, None, "node.quota_freeze", v["id"], "node %s out of space, paused the biggest VPS (%.1f GB used)" % (nid, (v["du"] or 0) / core.GB), "")
+            ops.notify(self.db, v["user_id"], "Server paused", "**%s** was paused because the node ran out of disk space. It starts again by itself once space is free. Delete big files (Docker images, snapshots, logs) to help." % v["name"], "quota")
+            self.db.execute("INSERT INTO notify(user_id,title,body,kind,created,to_log) VALUES(?,?,?,?,?,1)", (v["user_id"], "Node full", "Node %s is out of disk space. Auto-paused VPS #%d (%s, %.1f GB used)." % (nid, v["id"], v["name"], (v["du"] or 0) / core.GB), "staff", now()))
+
     def sync_nodes(self):
         for n in self.db.execute("SELECT * FROM nodes WHERE enabled=1").fetchall():
             self.on(n["id"])
@@ -889,6 +933,8 @@ echo AXDONE
             try:
                 if h["load1"] and h["cpu_total"] and h["load1"] > h["cpu_total"] * float(s.get("node_load_factor") or 1.5): prob["load"] = "load %.1f on %d cores" % (h["load1"], h["cpu_total"])
             except (TypeError, ValueError): pass
+            try: self.quota_relief(n, h)
+            except Exception: log.exception("quota relief failed")
             self.record_up(n["id"], ok); self.node_alert(n, prob)
             self.db.execute("UPDATE nodes SET health=?,health_note=?,cpu_total=?,ram_total=?,disk_total=?,disk_free=?,load1=?,seen_at=? WHERE id=?",
                             ("online" if ok else "offline", "" if ok else ("qemu-system-x86_64 / qemu-img not installed" if self.qemu_mode else "Docker is not installed or not running" if self.docker_mode else "LXD is not installed or not running"),

@@ -137,6 +137,7 @@ HEALTH_SCRIPT = r"""
 echo "NPROC $(nproc 2>/dev/null || echo 0)"
 echo "MEM $(awk '/MemTotal/{print $2*1024}' /proc/meminfo 2>/dev/null)"
 echo "DISK $(df -B1 --output=size,avail / 2>/dev/null | tail -1)"
+if ( dd if=/dev/zero of=/var/tmp/.axwt bs=1M count=4 2>/dev/null && sync ) ; then echo "WRITE ok"; else echo "WRITE fail"; fi; rm -f /var/tmp/.axwt 2>/dev/null
 echo "LOAD $(cut -d' ' -f1 /proc/loadavg 2>/dev/null)"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then echo "DOCKER ok"; else echo "DOCKER missing"; fi
 if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v qemu-img >/dev/null 2>&1; then echo "QEMU ok"; else echo "QEMU missing"; fi
@@ -161,4 +162,4 @@ def parse_health(out):
         except (TypeError, ValueError): return None
     disk = (d.get("DISK") or "").split()
     return dict(cpu_total=num(d.get("NPROC")), ram_total=num(d.get("MEM")), disk_total=num(disk[0]) if len(disk) == 2 else None,
-                disk_free=num(disk[1]) if len(disk) == 2 else None, load1=num(d.get("LOAD"), float), docker=d.get("DOCKER") == "ok", lxd=d.get("LXD") == "ok", qemu=d.get("QEMU") == "ok")
+                disk_free=num(disk[1]) if len(disk) == 2 else None, load1=num(d.get("LOAD"), float), docker=d.get("DOCKER") == "ok", lxd=d.get("LXD") == "ok", qemu=d.get("QEMU") == "ok", write_ok=d.get("WRITE", "ok") != "fail")

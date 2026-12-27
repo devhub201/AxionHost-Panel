@@ -96,4 +96,30 @@ ck("extending an expired VPS counts from today", st == 200 and 29 * 86400 < r_["
 ck("billing suspension lifted + start queued", r_["suspended"] == 0 and db.execute("SELECT COUNT(*) FROM jobs WHERE action='start' AND server_id=?", (sid,)).fetchone()[0] == 1)
 db.execute("UPDATE servers SET expires_at=? WHERE id=?", (now() + 10 * 86400, sid)); ca.j("post", "/api/admin/servers/%d" % sid, dict(action="extend", days=5))
 ck("extend active VPS adds days", 14.9 * 86400 < db.execute("SELECT expires_at FROM servers WHERE id=?", (sid,)).fetchone()[0] - now() < 15.1 * 86400)
+# ---- quota relief ----
+import nodes
+GB = core.GB; db.execute("UPDATE servers SET status='running',suspended=0,suspend_reason='',disk_used=? WHERE id=?", (5 * GB, sid)); db.execute("DELETE FROM jobs")
+nrow = db.execute("SELECT * FROM nodes WHERE id=?", (nid,)).fetchone()
+ck("health parse sees failed write", nodes.parse_health("WRITE fail\nDISK 100 50")["write_ok"] is False and nodes.parse_health("DISK 100 50")["write_ok"] is True)
+ck("health script has write probe", "WRITE fail" in nodes.HEALTH_SCRIPT and subprocess.run(["sh", "-n"], input=nodes.HEALTH_SCRIPT, text=True, capture_output=True).returncode == 0)
+ck("clean script syntax", subprocess.run(["sh", "-n"], input=worker.Worker.CLEAN_SH, text=True, capture_output=True).returncode == 0)
+state = {"healthy": False}
+def run_q(args, input=None, timeout=60):
+    if input and "WRITE" in input: return 0, ("DISK %d %d\nWRITE %s\nDOCKER ok\n" % (100 * GB, (50 if state["healthy"] else 0.2) * GB, "ok" if state["healthy"] else "fail"))
+    return 0, "AXOK"
+wq = worker.Worker(cfg, db=core.connect(cfg["db_path"]), run=run_q); wq.docker_mode = True
+full = dict(disk_free=int(0.2 * GB), write_ok=False)
+wq.quota_relief(nrow, full)
+r_ = db.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+ck("still full after cleaning -> biggest VPS paused", r_["suspended"] == 1 and r_["suspend_reason"].startswith("disk:") and db.execute("SELECT COUNT(*) FROM jobs WHERE action='stop' AND server_id=?", (sid,)).fetchone()[0] == 1, dict(r_))
+ck("owner + staff notified", db.execute("SELECT COUNT(*) FROM notify WHERE title IN ('Server paused','Node full')").fetchone()[0] >= 1)
+ck("audit freeze", db.execute("SELECT COUNT(*) FROM audit WHERE action='node.quota_freeze'").fetchone()[0] == 1)
+wq.relief_at.clear(); wq.quota_relief(nrow, full); ck("only one VPS paused per 10 min", db.execute("SELECT COUNT(*) FROM audit WHERE action='node.quota_freeze'").fetchone()[0] == 1)
+state["healthy"] = True; db.execute("DELETE FROM jobs")
+wq.quota_relief(nrow, dict(disk_free=50 * GB, write_ok=True)); r_ = db.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+ck("space back -> VPS resumes by itself", r_["suspended"] == 0 and db.execute("SELECT COUNT(*) FROM jobs WHERE action='start' AND server_id=?", (sid,)).fetchone()[0] == 1)
+wq.relief_at.clear(); wq.freeze_at.clear(); db.execute("DELETE FROM audit WHERE action='node.quota_fix'"); wq.quota_relief(nrow, full)   # cleaning is enough now
+ck("cleaning alone fixes it -> nobody paused", db.execute("SELECT COUNT(*) FROM audit WHERE action='node.quota_fix'").fetchone()[0] == 1 and db.execute("SELECT suspended FROM servers WHERE id=?", (sid,)).fetchone()[0] == 0)
+db.execute("UPDATE settings SET v='0' WHERE k='auto_quota_guard'") if db.execute("SELECT 1 FROM settings WHERE k='auto_quota_guard'").fetchone() else db.execute("INSERT INTO settings(k,v) VALUES('auto_quota_guard','0')")
+state["healthy"] = False; wq.relief_at.clear(); wq.freeze_at.clear(); wq.quota_relief(nrow, full); ck("switch off -> nothing paused", db.execute("SELECT suspended FROM servers WHERE id=?", (sid,)).fetchone()[0] == 0)
 print("heal: %d passed, %d failed" % (P, F)); sys.exit(1 if F else 0)
