@@ -228,12 +228,35 @@ $4
 WantedBy=multi-user.target
 UNIT
 }
+install_watchdog() { # every minute: panel web + worker + VM engine + disk writes; restart whatever is stuck
+  cat > /usr/local/bin/${SVC}-watchdog <<WD
+#!/bin/sh
+# $BRAND watchdog: fixes stuck services automatically
+P=\$(grep -o '"port": *[0-9]*' $CFG 2>/dev/null | grep -o '[0-9]*\$' | head -1); P=\${P:-8080}
+L=/var/log/${SVC}-watchdog.log; log() { echo "\$(date '+%F %T') \$*" >> \$L; }
+[ -f \$L ] && [ \$(wc -c < \$L) -gt 500000 ] && tail -n 200 \$L > \$L.tmp && mv \$L.tmp \$L
+if ! curl -fsS --max-time 8 http://127.0.0.1:\$P/healthz >/dev/null 2>&1; then
+  sleep 5; curl -fsS --max-time 8 http://127.0.0.1:\$P/healthz >/dev/null 2>&1 || { log "web not answering - restarting ${SVC}-web"; systemctl restart ${SVC}-web; }
+fi
+systemctl is-active --quiet ${SVC}-worker || { log "worker down - starting"; systemctl restart ${SVC}-worker; }
+if command -v lxc >/dev/null 2>&1; then
+  timeout 20 lxc list --format csv >/dev/null 2>&1 || { log "LXD not answering - restarting"; (snap restart lxd >/dev/null 2>&1 || systemctl restart lxd >/dev/null 2>&1); sleep 20; timeout 20 lxc list --format csv >/dev/null 2>&1 && log "LXD back" || log "LXD still down"; }
+fi
+T=\$(dirname $CFG)/.wd-\$\$; if ! ( : > \$T ) 2>/dev/null; then log "disk not writable (quota?) - trimming logs"; journalctl --vacuum-size=100M >/dev/null 2>&1; apt-get clean >/dev/null 2>&1; fi; rm -f \$T
+exit 0
+WD
+  chmod 755 /usr/local/bin/${SVC}-watchdog
+  printf '[Unit]\nDescription=%s watchdog\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/%s-watchdog\n' "$BRAND" "${SVC}" > /etc/systemd/system/${SVC}-watchdog.service
+  printf '[Unit]\nDescription=%s watchdog timer\n[Timer]\nOnBootSec=90\nOnUnitActiveSec=60\nAccuracySec=10\n[Install]\nWantedBy=timers.target\n' "$BRAND" > /etc/systemd/system/${SVC}-watchdog.timer
+  systemctl daemon-reload; timeout 30 systemctl enable ${SVC}-watchdog.timer </dev/null >/dev/null 2>&1; timeout 30 systemctl start --no-block ${SVC}-watchdog.timer </dev/null >/dev/null 2>&1 || true
+}
 install_units() {
   local port; port=$(cfgget port)
   local lis="127.0.0.1:$port"; ip -6 addr show lo 2>/dev/null | grep -q '::1' && lis="$lis [::1]:$port"      # cloudflared resolves "localhost" to ::1 first
   mk_unit ${SVC}-web "$BRAND Panel (web)" "$VENV/bin/waitress-serve \"--listen=$lis\" --threads=32 --call app:get_app" $'NoNewPrivileges=true\nPrivateTmp=true'
   mk_unit ${SVC}-worker "$BRAND Panel worker" "$VENV/bin/python worker.py" ""
   mk_unit ${SVC}-panelbot "$BRAND Panel Discord bot" "$VENV/bin/python panel_bot.py" $'NoNewPrivileges=true\nPrivateTmp=true'
+  install_watchdog
   systemctl daemon-reload
   local s="${SVC}-web ${SVC}-worker"; [ -n "$(cfgget discord_bot_token)" ] && s="$s ${SVC}-panelbot"
   systemctl enable --now $s
@@ -357,6 +380,7 @@ cmd_update() { need_root; mkdir -p "$(dirname "$LOG")"; banner
   [ -d .git ] && step "Pulling latest code" git pull --ff-only || warn "Not a git checkout — upload new files manually"
   step "Updating packages" "$VENV/bin/pip" install -q -r requirements-panel.txt
   [ "$(cfgget backend)" = lxc ] && step "Updating LXC engine adapter" install -m 755 "$DIR/axlxc.py" /usr/local/bin/axlxc
+  step "Installing watchdog" install_watchdog
   step "Restarting services" systemctl restart $SERVICES; }
 cmd_engine() { need_root; mkdir -p "$(dirname "$LOG")"; local e="${1:-}"; case "$e" in docker|lxd|lxc|qemu) ;; *) echo "Usage: $0 engine docker|lxd|lxc|qemu"; exit 1;; esac
   banner; install_engine "$e" || exit 1; set_backend "$e"; step "Restarting panel services" bash -c "systemctl restart $SERVICES 2>/dev/null || systemctl restart ${SVC}-web ${SVC}-worker 2>/dev/null || pkill -f 'python.* worker.py' || true"

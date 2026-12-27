@@ -18,6 +18,8 @@ mkdir -p /etc/ssh /run/sshd; ssh-keygen -A >/dev/null 2>&1 || true
 touch /etc/ssh/sshd_config
 sed -i '/^#\?PasswordAuthentication/d;/^#\?PermitRootLogin/d' /etc/ssh/sshd_config
 printf 'PasswordAuthentication yes\nPermitRootLogin yes\n' >> /etc/ssh/sshd_config
+mkdir -p /etc/ssh/sshd_config.d; sed -i 's/^[[:space:]]*\(PasswordAuthentication\|PermitRootLogin\)/#&/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true
+printf 'PermitRootLogin yes\nPasswordAuthentication yes\nPubkeyAuthentication yes\n' > /etc/ssh/sshd_config.d/00-axionhost.conf
 if command -v systemctl >/dev/null 2>&1; then systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true; systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
 elif command -v rc-service >/dev/null 2>&1; then rc-service sshd restart || rc-service sshd start; else /usr/sbin/sshd; fi
 """
@@ -189,6 +191,7 @@ class Worker(qemu_vm.QemuMixin):
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}
+        self.heal_at = {}
         self.lane = None                                    # None = every job (tests); "main" = all but Minecraft panel jobs; "mc" = only those
         self.datadir = os.path.dirname(os.path.abspath(cfg["db_path"]))
 
@@ -383,18 +386,69 @@ class Worker(qemu_vm.QemuMixin):
         except Exception:
             self.lxc("delete", t, "--force", check=False, timeout=120); raise
 
+    HEAL_SH = r"""
+# AxionHost node self-heal: free safe caches, restart the VM engine, wait until it answers
+journalctl --vacuum-size=100M >/dev/null 2>&1 || true
+apt-get clean >/dev/null 2>&1 || true
+if command -v snap >/dev/null 2>&1 && snap list lxd >/dev/null 2>&1; then
+  timeout 120 snap restart lxd >/dev/null 2>&1 || true
+elif systemctl list-unit-files 2>/dev/null | grep -q '^lxd.service'; then
+  timeout 120 systemctl restart lxd >/dev/null 2>&1 || true
+fi
+command -v docker >/dev/null 2>&1 && { docker info >/dev/null 2>&1 || timeout 120 systemctl restart docker >/dev/null 2>&1 || true; }
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if command -v lxc >/dev/null 2>&1; then lxc list --format csv >/dev/null 2>&1 && { echo AXOK; exit 0; }
+  elif command -v docker >/dev/null 2>&1; then docker info >/dev/null 2>&1 && { echo AXOK; exit 0; }
+  else echo AXOK; exit 0; fi
+  sleep 5
+done
+echo "AXFAIL engine still not answering"; exit 1
+"""
+
+    def node_heal(self, node_id, why=""):
+        """Restart the node's engine (LXD / Docker). At most once every 5 minutes per node; never touches user data."""
+        t = now(); last = self.heal_at.get(node_id, 0)
+        if t - last < 300: return False
+        self.heal_at[node_id] = t
+        n = self.on(node_id)
+        try: rc, out = self._exec(["sh", "-s"], input=self.HEAL_SH, timeout=300)
+        except JobError as e: rc, out = 255, str(e)
+        good = rc == 0 and "AXOK" in (out or "")
+        audit(self.db, None, "node.autoheal", node_id, ("ok" if good else "failed") + ((": " + why) if why else "") + ("" if good else " | " + (out or "")[-120:]), "")
+        if good: self.db.execute("UPDATE nodes SET health='online',health_note='' WHERE id=?", (node_id,))
+        log.warning("node %s auto-heal %s", node_id, "ok" if good else "failed")
+        return good
+
+    def provision_retry(self, s, image, tries=3):
+        """Deploying on a node whose engine just hiccuped: heal it and try again instead of losing the customer's VPS."""
+        err = None
+        for i in range(tries):
+            try: return self.provision(s, image)
+            except Exception as e:
+                err = e; log.warning("provision %s attempt %d failed: %s", s["id"], i + 1, e)
+                if i == tries - 1: break
+                self.stage(s, 1); self.node_heal(s["node_id"], "deploy #%s: %s" % (s["id"], str(e)[:80])); self.sleep(5)
+        raise err
+
     def job_deploy(self, s, p):
-        self.provision(s, s["lxc_image"])
+        self.disk_guard(s)
+        self.provision_retry(s, s["lxc_image"])
         self.db.execute("UPDATE servers SET prov_step=7 WHERE id=?", (s["id"],))
         self.db.execute("UPDATE servers SET status='running',disk_used=NULL,disk_checked=NULL WHERE id=?", (s["id"],))
         n = self.db.execute("SELECT host,pub_ip FROM nodes WHERE id=?", (s["node_id"],)).fetchone()
         ops.notify(self.db, s["user_id"], "Your server is ready", "**%s** (%s) is live.\n`ssh root@%s -p %s`\nPassword: panel → Server → Credentials." % (s["name"], s["plan_name"], core.node_addr(n) or "<node-ip>", s["ssh_port"]), "deploy_ok")
         return "deployed"
 
+    def disk_guard(self, s):
+        n = self.db.execute("SELECT disk_total,disk_free FROM nodes WHERE id=?", (s["node_id"],)).fetchone()
+        if n and n["disk_total"] and n["disk_free"] is not None and n["disk_free"] < 3 * core.GB:
+            raise JobError("The node has only %.1f GB free. Free some space on the node first (deploying now could corrupt the engine)." % (n["disk_free"] / core.GB))
+
     def job_reinstall(self, s, p):
+        self.disk_guard(s)
         self.db.execute("UPDATE servers SET root_pw_enc=? WHERE id=?", (enc(self.cfg["secret_key"], core.gen_password()), s["id"]))
         s = self.db.execute("SELECT * FROM servers WHERE id=?", (s["id"],)).fetchone()
-        self.provision(s, p.get("image") or s["lxc_image"])
+        self.provision_retry(s, p.get("image") or s["lxc_image"])
         self.db.execute("UPDATE servers SET status='running',disk_used=NULL,disk_checked=NULL,lxc_image=?,image_key=? WHERE id=?", (p.get("image") or s["lxc_image"], p.get("image_key") or s["image_key"], s["id"]))
         ops.notify(self.db, s["user_id"], "Reinstall finished", "**%s** was reinstalled. The new root password is in the panel." % s["name"], "reinstall_ok")
         return "reinstalled"
@@ -618,8 +672,9 @@ class Worker(qemu_vm.QemuMixin):
                 "sed -i '/# axionhost-keys-begin/,/# axionhost-keys-end/d' /root/.ssh/authorized_keys\n"
                 + (("{ echo '# axionhost-keys-begin'; cat <<'AXK'\n%sAXK\necho '# axionhost-keys-end'; } >> /root/.ssh/authorized_keys\n" % keys) if rows else "")
                 + "chmod 600 /root/.ssh/authorized_keys\ntouch /etc/ssh/sshd_config\n"
-                "sed -i '/^#\\?PubkeyAuthentication/d;/^#\\?PasswordAuthentication/d' /etc/ssh/sshd_config\n"
-                "printf 'PubkeyAuthentication yes\\nPasswordAuthentication %s\\n' >> /etc/ssh/sshd_config\n"
+                "mkdir -p /etc/ssh/sshd_config.d\n"
+                "sed -i 's/^[[:space:]]*\\(PasswordAuthentication\\|PubkeyAuthentication\\|PermitRootLogin\\)/#&/' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true\n"
+                "printf 'PermitRootLogin yes\\nPubkeyAuthentication yes\\nPasswordAuthentication %s\\n' > /etc/ssh/sshd_config.d/00-axionhost.conf\n"
                 "(sshd -t 2>/dev/null || /usr/sbin/sshd -t) || { echo AXERR sshd config invalid; exit 1; }\n"
                 "systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || rc-service sshd restart 2>/dev/null || pkill -HUP sshd 2>/dev/null || true\necho AXOK\n") % ("yes" if pw else "no")
 
@@ -827,7 +882,9 @@ echo AXDONE
                 self.db.execute("UPDATE nodes SET health='offline',health_note=? WHERE id=?", ((out or "unreachable")[-200:], n["id"])); self.record_up(n["id"], False); self.node_alert(n, {"offline": (out or "unreachable")[-120:]}); continue
             h = nodes.parse_health(out); ok = h["qemu"] if self.qemu_mode else (h["docker"] if self.docker_mode else h["lxd"])
             s = core.get_settings(self.db); prob = {}
-            if not ok: prob["offline"] = "engine not running"
+            if not ok:
+                prob["offline"] = "engine not running"
+                if self.node_heal(n["id"], "engine not running") : ok = True; prob.pop("offline")
             if h["disk_total"] and h["disk_free"] is not None and h["disk_free"] * 100 < h["disk_total"] * (geti(s, "node_disk_alert_pct") or 10): prob["disk"] = "only %.1f GB free of %.0f GB" % (h["disk_free"] / core.GB, h["disk_total"] / core.GB)
             try:
                 if h["load1"] and h["cpu_total"] and h["load1"] > h["cpu_total"] * float(s.get("node_load_factor") or 1.5): prob["load"] = "load %.1f on %d cores" % (h["load1"], h["cpu_total"])
@@ -1214,7 +1271,15 @@ echo AXDONE
                     ops.notify(self.db, r["user_id"], "Server suspended — mining detected", "**%s** was suspended for running `%s`. Crypto-mining is not allowed." % (r["name"], hit[0]), "mining")
                     self.db.execute("INSERT INTO notify(user_id,title,body,kind,created,to_log) VALUES(?,?,?,?,?,1)", (r["user_id"], "Miner detected", "Server #%d (%s) user %d: `%s`" % (r["id"], r["container"], r["user_id"], hit[0]), "staff", now()))
 
+    def sshd_repair_once(self):
+        """Older VPS: cloud images ship PasswordAuthentication no in sshd_config.d, which beat the panel's setting. Re-apply once on every running VPS."""
+        if self.db.execute("SELECT 1 FROM settings WHERE k='sshd_fix_v1'").fetchone(): return
+        with tx(self.db):
+            for r in self.db.execute("SELECT id FROM servers WHERE status='running' AND deleted=0"): ops.queue(self.db, r["id"], "sshkeys", {})
+            self.db.execute("INSERT INTO settings(k,v) VALUES('sshd_fix_v1',?)", (str(now()),))
+
     def tick(self):
+        self.sshd_repair_once()
         n = self.process_jobs(); t = now()
         for name, every, fn in (("sync", 30, self.sync_status), ("disk", 60, self.sync_disk), ("bill", 60, self.billing), ("scan", 300, self.scan_miners), ("tools", 60, self.sync_tools), ("nodes", 60, self.sync_nodes), ("ports", 60, self.sync_ports), ("ips", 20, self.sync_ips), ("abuse", 60, self.sync_abuse), ("perf", 30, self.sync_perf), ("nested", 120, self.sync_nested), ("apps", 8, self.sync_apps), ("sv", 3, self.sync_sv), ("stats", 60, self.sync_stats)):
             if t - self.last[name] >= every:

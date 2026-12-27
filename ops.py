@@ -229,7 +229,10 @@ def admin_server(db, actor, sid, act, reason="", days=0, ip=""):
             db.execute("UPDATE servers SET suspended=0,suspend_reason='' WHERE id=?", (sid,)); queue(db, sid, "start")
         elif act == "extend":
             if not -365 <= days <= 3650 or days == 0: raise OpError("Invalid days")
-            db.execute("UPDATE servers SET expires_at=expires_at+? WHERE id=?", (days * 86400, sid))
+            new_exp = max(r["expires_at"], now()) + days * 86400 if days > 0 else r["expires_at"] + days * 86400
+            db.execute("UPDATE servers SET expires_at=? WHERE id=?", (new_exp, sid))
+            if days > 0 and new_exp > now() and r["suspended"] and (r["suspend_reason"] or "").startswith("billing"):
+                db.execute("UPDATE servers SET suspended=0,suspend_reason='' WHERE id=?", (sid,)); queue(db, sid, "start")
         elif act in ("delete", "start", "stop", "restart"):
             queue(db, sid, act)
             if act == "delete": db.execute("UPDATE servers SET status='deleting' WHERE id=?", (sid,))
@@ -683,3 +686,20 @@ def app_dismiss(db, uid, sid, tid):
     if t["status"] in ("queued", "running"): raise OpError("It is still installing")
     db.execute("UPDATE app_tasks SET hidden=1 WHERE id=?", (tid,))
     return dict()
+
+
+def admin_set_password(db, actor, uid, pw="", email="", ip=""):
+    """Admin sets (or generates) a user's password. Returns the password so the admin can hand it over; all sessions are signed out."""
+    u = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if not u: raise OpError("No such user", 404)
+    pw = pw or core.gen_password(14)
+    if len(pw) < 8 or len(pw) > 128: raise OpError("Password must be 8-128 characters")
+    email = (email or "").strip().lower()
+    if not u["email"]:
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email): raise OpError("This account has no email yet. Enter one so the user can sign in with a password")
+        if db.execute("SELECT 1 FROM users WHERE email=? AND id!=?", (email, uid)).fetchone(): raise OpError("That email is used by another account")
+    with tx(db):
+        db.execute("UPDATE users SET pw_hash=?" + ("" if u["email"] else ",email=?") + " WHERE id=?", (core.hash_password(pw),) + (() if u["email"] else (email,)) + (uid,))
+        db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+        audit(db, actor, "user.setpw", uid, "by admin", ip)
+    return pw

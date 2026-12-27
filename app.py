@@ -908,6 +908,9 @@ def create_app(cfg=None, http=None):
                 if me_["role"] != "owner" or d["role"] not in ROLES or uid == me_["id"]: return err("Only the owner can change roles", 403)
                 with tx(db):
                     db.execute("UPDATE users SET role=? WHERE id=?", (d["role"], uid)); audit(db, me_["id"], "user.role", uid, d["role"], ip())
+            if d.get("set_password") is not None:
+                pw = ops.admin_set_password(db, me_["id"], uid, str(d.get("set_password") or ""), str(d.get("email") or ""), ip())
+                return ok(password=pw)
             if d.get("kick"):
                 db.execute("DELETE FROM sessions WHERE user_id=?", (uid,)); audit(db, me_["id"], "user.kick", uid, "", ip())
         except ops.OpError as e: return err(e.msg, e.code)
