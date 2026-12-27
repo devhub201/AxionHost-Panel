@@ -137,6 +137,10 @@ HEALTH_SCRIPT = r"""
 echo "NPROC $(nproc 2>/dev/null || echo 0)"
 echo "MEM $(awk '/MemTotal/{print $2*1024}' /proc/meminfo 2>/dev/null)"
 echo "DISK $(df -B1 --output=size,avail / 2>/dev/null | tail -1)"
+if command -v btrfs >/dev/null 2>&1 && [ "$(stat -f -c %T / 2>/dev/null)" = btrfs ]; then
+  btrfs qgroup show -reF --raw / 2>/dev/null | awk 'NR>2 && $4+0>0 {print "QGROUP", $2, $4; exit}'
+  btrfs qgroup show / 2>&1 | grep -qi inconsistent && echo "QGSTALE 1"
+fi
 if ( dd if=/dev/zero of=/var/tmp/.axwt bs=1M count=4 2>/dev/null && sync ) ; then echo "WRITE ok"; else echo "WRITE fail"; fi; rm -f /var/tmp/.axwt 2>/dev/null
 echo "LOAD $(cut -d' ' -f1 /proc/loadavg 2>/dev/null)"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then echo "DOCKER ok"; else echo "DOCKER missing"; fi
@@ -161,5 +165,11 @@ def parse_health(out):
         try: return f(s)
         except (TypeError, ValueError): return None
     disk = (d.get("DISK") or "").split()
-    return dict(cpu_total=num(d.get("NPROC")), ram_total=num(d.get("MEM")), disk_total=num(disk[0]) if len(disk) == 2 else None,
+    qg = (d.get("QGROUP") or "").split()
+    # on btrfs the provider's quota (qgroup) is the real limit; df shows the whole host disk
+    if len(qg) == 2 and num(qg[0]) is not None and num(qg[1]):
+        qfree = max(0, num(qg[1]) - num(qg[0]))
+        if len(disk) == 2 and num(disk[1]) is not None: disk[1] = str(min(num(disk[1]), qfree))
+        if len(disk) == 2: disk[0] = str(min(num(disk[0]), num(qg[1])))
+    return dict(qg_stale=d.get("QGSTALE") == "1", cpu_total=num(d.get("NPROC")), ram_total=num(d.get("MEM")), disk_total=num(disk[0]) if len(disk) == 2 else None,
                 disk_free=num(disk[1]) if len(disk) == 2 else None, load1=num(d.get("LOAD"), float), docker=d.get("DOCKER") == "ok", lxd=d.get("LXD") == "ok", qemu=d.get("QEMU") == "ok", write_ok=d.get("WRITE", "ok") != "fail")

@@ -242,7 +242,7 @@ systemctl is-active --quiet ${SVC}-worker || { log "worker down - starting"; sys
 if command -v lxc >/dev/null 2>&1; then
   timeout 20 lxc list --format csv >/dev/null 2>&1 || { log "LXD not answering - restarting"; (snap restart lxd >/dev/null 2>&1 || systemctl restart lxd >/dev/null 2>&1); sleep 20; timeout 20 lxc list --format csv >/dev/null 2>&1 && log "LXD back" || log "LXD still down"; }
 fi
-T=\$(dirname $CFG)/.wd-\$\$; if ! ( : > \$T ) 2>/dev/null; then log "disk not writable (quota?) - trimming logs"; journalctl --vacuum-size=100M >/dev/null 2>&1; apt-get clean >/dev/null 2>&1; fi; rm -f \$T
+T=\$(dirname $CFG)/.wd-\$\$; if ! ( : > \$T ) 2>/dev/null; then log "disk not writable (quota?) - trimming logs"; journalctl --vacuum-size=100M >/dev/null 2>&1; apt-get clean >/dev/null 2>&1; command -v btrfs >/dev/null 2>&1 && btrfs quota rescan -w / >/dev/null 2>&1; fi; rm -f \$T
 exit 0
 WD
   chmod 755 /usr/local/bin/${SVC}-watchdog

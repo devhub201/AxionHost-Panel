@@ -122,4 +122,15 @@ wq.relief_at.clear(); wq.freeze_at.clear(); db.execute("DELETE FROM audit WHERE 
 ck("cleaning alone fixes it -> nobody paused", db.execute("SELECT COUNT(*) FROM audit WHERE action='node.quota_fix'").fetchone()[0] == 1 and db.execute("SELECT suspended FROM servers WHERE id=?", (sid,)).fetchone()[0] == 0)
 db.execute("UPDATE settings SET v='0' WHERE k='auto_quota_guard'") if db.execute("SELECT 1 FROM settings WHERE k='auto_quota_guard'").fetchone() else db.execute("INSERT INTO settings(k,v) VALUES('auto_quota_guard','0')")
 state["healthy"] = False; wq.relief_at.clear(); wq.freeze_at.clear(); wq.quota_relief(nrow, full); ck("switch off -> nothing paused", db.execute("SELECT suspended FROM servers WHERE id=?", (sid,)).fetchone()[0] == 0)
+# ---- btrfs qgroup (provider quota) ----
+hq = nodes.parse_health("DISK %d %d\nQGROUP %d %d\nQGSTALE 1\nWRITE fail" % (900 * GB, 828 * GB, 195 * GB, 195 * GB))
+ck("qgroup quota overrides df free", hq["disk_free"] == 0 and hq["disk_total"] == 195 * GB and hq["qg_stale"] is True, hq)
+hq2 = nodes.parse_health("DISK %d %d\nQGROUP %d %d" % (900 * GB, 828 * GB, 12 * GB, 195 * GB)); ck("qgroup with room left", hq2["disk_free"] == 183 * GB and not hq2["qg_stale"], hq2)
+ck("no qgroup -> df used", nodes.parse_health("DISK 100 50")["disk_free"] == 50)
+ck("health script still valid sh", subprocess.run(["sh", "-n"], input=nodes.HEALTH_SCRIPT, text=True, capture_output=True).returncode == 0 and "QGSTALE" in nodes.HEALTH_SCRIPT)
+ck("rescan script syntax", subprocess.run(["sh", "-n"], input=worker.Worker.RESCAN_SH, text=True, capture_output=True).returncode == 0 and "quota rescan" in worker.Worker.CLEAN_SH)
+db.execute("UPDATE settings SET v='1' WHERE k='auto_quota_guard'"); ran = []
+wr = worker.Worker(cfg, db=core.connect(cfg["db_path"]), run=lambda args, input=None, timeout=60: (ran.append(input), (0, "AXOK"))[1]); wr.docker_mode = True
+wr.quota_relief(nrow, dict(disk_free=50 * GB, write_ok=True, qg_stale=True)); wr.quota_relief(nrow, dict(disk_free=50 * GB, write_ok=True, qg_stale=True))
+ck("stale quota -> one rescan (15 min cooldown)", sum(1 for x in ran if x and "quota rescan" in x) == 1 and db.execute("SELECT COUNT(*) FROM audit WHERE action='node.qgroup_rescan'").fetchone()[0] == 1, ran)
 print("heal: %d passed, %d failed" % (P, F)); sys.exit(1 if F else 0)

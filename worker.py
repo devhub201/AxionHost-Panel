@@ -191,7 +191,7 @@ class Worker(qemu_vm.QemuMixin):
         self.docker_mode = str(cfg.get("backend", "lxd")).lower() == "docker"
         self.qemu_mode = str(cfg.get("backend", "lxd")).lower() == "qemu"
         self.cur_node, self._ssh = None, {}
-        self.heal_at = {}; self.relief_at = {}; self.freeze_at = {}
+        self.heal_at = {}; self.relief_at = {}; self.rescan_at = {}; self.freeze_at = {}
         self.lane = None                                    # None = every job (tests); "main" = all but Minecraft panel jobs; "mc" = only those
         self.datadir = os.path.dirname(os.path.abspath(cfg["db_path"]))
 
@@ -878,8 +878,11 @@ apt-get clean >/dev/null 2>&1 || true
 rm -rf /var/tmp/.axwt /tmp/.w /var/cache/apt/archives/*.deb 2>/dev/null || true
 find /var/log -type f \( -name '*.gz' -o -name '*.[0-9]' -o -name '*.old' \) -delete 2>/dev/null || true
 for f in /root/lxd-database.broken-* /root/lxd-db-*; do [ -e "$f" ] && ls -1dt /root/lxd-db-* 2>/dev/null | tail -n +3 | grep -qx "$f" && rm -rf "$f"; done 2>/dev/null || true
+command -v btrfs >/dev/null 2>&1 && btrfs quota rescan -w / >/dev/null 2>&1
 sync; echo AXOK
 """
+
+    RESCAN_SH = "command -v btrfs >/dev/null 2>&1 && btrfs quota rescan / >/dev/null 2>&1; echo AXOK"
 
     def quota_relief(self, n, h):
         """Node out of space (or provider quota hit): clean safe stuff; if still full, pause the biggest VPS so the engine survives. Resumes by itself."""
@@ -888,6 +891,10 @@ sync; echo AXOK
         nid = n["id"]; t = now()
         free = h["disk_free"]; full = (not h.get("write_ok", True)) or (free is not None and free < 1.5 * core.GB)
         tag = "disk: node full (auto)"
+        if h.get("qg_stale") and t - self.rescan_at.get(nid, 0) > 900:    # the provider's quota counter is out of date: deleted data still counts
+            self.rescan_at[nid] = t
+            try: self._exec(["sh", "-s"], input=self.RESCAN_SH, timeout=60); audit(self.db, None, "node.qgroup_rescan", nid, "quota counter was stale, rescan started", "")
+            except JobError: pass
         if not full:
             if free is not None and free > 6 * core.GB and h.get("write_ok", True):
                 rows = self.db.execute("SELECT id FROM servers WHERE node_id=? AND deleted=0 AND suspended=1 AND suspend_reason=?", (nid, tag)).fetchall()
