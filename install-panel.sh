@@ -407,6 +407,25 @@ PY
 cmd_uninstall() { need_root; yesno "Stop & remove the $BRAND services? (data in $DIR is kept)" n || exit 0
   systemctl disable --now $SERVICES 2>/dev/null; rm -f /etc/systemd/system/${SVC}-*.service; systemctl daemon-reload; ok "Services removed. Data kept: panel.db, config.panel.json"; }
 cmd_cloudflare() { need_root; mkdir -p "$(dirname "$LOG")"; PORT=$(cfgget port); PORT=${PORT:-8080}; local b; b=$(cfgget base_url); DOMAIN=${b#https://}; setup_cloudflare; }
+cmd_pool() { need_root # per-VPS disk limits: a btrfs storage pool whose size limits are enforced (the default "dir" pool cannot limit anything)
+  command -v lxc >/dev/null 2>&1 || { bad "lxc not found - this is for LXD nodes"; return 1; }
+  command -v btrfs >/dev/null 2>&1 || apt-get install -y btrfs-progs >/dev/null 2>&1
+  local P=/var/lib/axion-pool PL=axion
+  if ! lxc storage show $PL >/dev/null 2>&1; then
+    if [ ! -d "$P" ]; then btrfs subvolume create "$P" >/dev/null 2>&1 || { bad "Cannot create a btrfs subvolume here (the filesystem is not btrfs or the host forbids it). Disk limits are not possible on this node - ask your provider for a node with real disk quotas."; return 1; }; fi
+    btrfs quota enable "$P" >/dev/null 2>&1 || true
+    lxc storage create $PL btrfs source="$P" >/dev/null 2>&1 || { bad "LXD refused to create the btrfs pool: $(lxc storage create $PL btrfs source="$P" 2>&1 | tail -1)"; return 1; }
+  fi
+  lxc storage volume delete $PL axtest >/dev/null 2>&1 || true
+  lxc storage volume create $PL axtest size=1GiB >/dev/null 2>&1 || { bad "Could not create a test volume with a size limit"; lxc storage delete $PL >/dev/null 2>&1; return 1; }
+  local lim; lim=$(btrfs qgroup show -re --raw "$P" 2>/dev/null | awk '$4==1073741824 {print "yes"; exit}')
+  lxc storage volume delete $PL axtest >/dev/null 2>&1 || true
+  [ "$lim" = yes ] || { bad "The size limit was not enforced (no quota group with a 1 GiB limit). Not switching the panel to this pool."; return 1; }
+  "$VENV/bin/python" - "$PL" <<PY
+import sys,json
+c=json.load(open("$CFG")); c["lxc_storage_pool"]=sys.argv[1]; json.dump(c,open("$CFG","w"),indent=2)
+PY
+  systemctl restart $SERVICES; ok "New VPS now get a hard disk limit (pool '$PL'). Existing VPS stay on the old pool."; }
 cmd_owner() { need_root; "$VENV/bin/python" - "${1:-}" <<PY
 import sys,json,sqlite3,os
 os.chdir("$DIR")
@@ -424,8 +443,8 @@ print("  OK: %s (#%s) is now owner. Reload the page (Admin shows in the left rai
 PY
 }
 main() { case "${1:-pick}" in
-  pick) cmd_pick;; node) shift; cmd_node "$@";; install) cmd_install;; update) cmd_update;; status) cmd_status;; doctor) cmd_doctor;; show) cmd_show;; owner) shift; cmd_owner "$@";; uninstall) cmd_uninstall;; cloudflare) cmd_cloudflare;; engine) shift; cmd_engine "$@";;
+  pick) cmd_pick;; node) shift; cmd_node "$@";; install) cmd_install;; update) cmd_update;; status) cmd_status;; doctor) cmd_doctor;; show) cmd_show;; owner) shift; cmd_owner "$@";; uninstall) cmd_uninstall;; cloudflare) cmd_cloudflare;; pool) cmd_pool;; engine) shift; cmd_engine "$@";;
   logs) journalctl -u ${SVC}-web -u ${SVC}-worker -u ${SVC}-panelbot -f -n 40;; restart) systemctl restart $SERVICES && ok "restarted";;
-  *) echo "Usage: $0 [node|install|update|status|logs|restart|doctor|cloudflare|show|owner|uninstall]";; esac; }
+  *) echo "Usage: $0 [node|install|update|status|logs|restart|doctor|cloudflare|show|owner|pool|uninstall]";; esac; }
 [ "${AXP_SOURCE_ONLY:-0}" = 1 ] || main "$@"
 # end of install-panel.sh
