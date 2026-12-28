@@ -416,6 +416,8 @@ cmd_pool() { need_root # per-VPS disk limits: a btrfs storage pool whose size li
   if ! lxc storage show $PL >/dev/null 2>&1; then
     if [ ! -d "$P" ]; then btrfs subvolume create "$P" >/dev/null 2>&1 || { bad "Cannot create a btrfs subvolume here (the filesystem is not btrfs or the host forbids it). Disk limits are not possible on this node - ask your provider for a node with real disk quotas."; return 1; }; fi
     btrfs quota enable "$P" >/dev/null 2>&1 || true
+    local SD=/var/snap/lxd/common/lxd/storage-pools/$PL   # leftover folder of an earlier failed try: remove if empty, else move aside
+    [ -d "$SD" ] && { rmdir "$SD" 2>/dev/null || mv "$SD" "$SD.old.$(date +%s)"; }
     lxc storage create $PL btrfs source="$P" >/dev/null 2>&1 || { bad "LXD refused to create the btrfs pool: $(lxc storage create $PL btrfs source="$P" 2>&1 | tail -1)"; return 1; }
   fi
   lxc storage volume delete $PL axtest >/dev/null 2>&1 || true
