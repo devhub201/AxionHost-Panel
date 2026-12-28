@@ -134,6 +134,7 @@ def nice_error(out):
 
 # Collected on the node by the health check (read-only, fixed script).
 HEALTH_SCRIPT = r"""
+PATH="$PATH:/snap/bin:/usr/local/bin:/usr/sbin:/sbin"; export PATH
 echo "NPROC $(nproc 2>/dev/null || echo 0)"
 echo "MEM $(awk '/MemTotal/{print $2*1024}' /proc/meminfo 2>/dev/null)"
 echo "DISK $(df -B1 --output=size,avail / 2>/dev/null | tail -1)"

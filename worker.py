@@ -387,6 +387,7 @@ class Worker(qemu_vm.QemuMixin):
             self.lxc("delete", t, "--force", check=False, timeout=120); raise
 
     HEAL_SH = r"""
+PATH="$PATH:/snap/bin:/usr/local/bin:/usr/sbin:/sbin"; export PATH
 # AxionHost node self-heal: free safe caches, restart the VM engine, wait until it answers
 journalctl --vacuum-size=100M >/dev/null 2>&1 || true
 apt-get clean >/dev/null 2>&1 || true
@@ -872,6 +873,7 @@ echo AXDONE
 
     # ---- node health + per-VPS live usage ----
     CLEAN_SH = r"""
+PATH="$PATH:/snap/bin:/usr/local/bin:/usr/sbin:/sbin"; export PATH
 # safe space reclaim only: logs, package cache, temp files, old LXD DB dumps. Never touches VPS data.
 journalctl --vacuum-size=50M >/dev/null 2>&1 || true
 apt-get clean >/dev/null 2>&1 || true
@@ -882,7 +884,7 @@ command -v btrfs >/dev/null 2>&1 && btrfs quota rescan -w / >/dev/null 2>&1
 sync; echo AXOK
 """
 
-    RESCAN_SH = "command -v btrfs >/dev/null 2>&1 && btrfs quota rescan / >/dev/null 2>&1; echo AXOK"
+    RESCAN_SH = "PATH=$PATH:/usr/sbin:/sbin; command -v btrfs >/dev/null 2>&1 && btrfs quota rescan / >/dev/null 2>&1; echo AXOK"
 
     def quota_relief(self, n, h):
         """Node out of space (or provider quota hit): clean safe stuff; if still full, pause the biggest VPS so the engine survives. Resumes by itself."""

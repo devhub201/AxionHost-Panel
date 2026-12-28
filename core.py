@@ -1,5 +1,9 @@
 """AxionHost Panel — core: config, database, security helpers, BOLTs ledger.
 Original code. Shared by the web app (app.py) and the worker (worker.py)."""
+import os as _os
+for _p in ("/snap/bin", "/usr/local/bin", "/usr/local/sbin", "/usr/sbin", "/sbin"):      # systemd gives services a short PATH; LXD's `lxc` lives in /snap/bin
+    if _p not in _os.environ.get("PATH", "").split(":"): _os.environ["PATH"] = _os.environ.get("PATH", "/usr/bin:/bin") + ":" + _p
+
 import threading, base64, hashlib, hmac, json, os, re, secrets, sqlite3, time
 from contextlib import contextmanager
 

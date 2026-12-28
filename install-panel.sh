@@ -219,6 +219,7 @@ Wants=network-online.target
 [Service]
 WorkingDirectory=$DIR
 Environment=AXION_PANEL_CONFIG=$CFG
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
 ExecStart=$3
 Restart=always
 RestartSec=3
@@ -232,6 +233,7 @@ install_watchdog() { # every minute: panel web + worker + VM engine + disk write
   cat > /usr/local/bin/${SVC}-watchdog <<WD
 #!/bin/sh
 # $BRAND watchdog: fixes stuck services automatically
+PATH=\$PATH:/snap/bin:/usr/local/bin:/usr/sbin:/sbin; export PATH
 P=\$(grep -o '"port": *[0-9]*' $CFG 2>/dev/null | grep -o '[0-9]*\$' | head -1); P=\${P:-8080}
 L=/var/log/${SVC}-watchdog.log; log() { echo "\$(date '+%F %T') \$*" >> \$L; }
 [ -f \$L ] && [ \$(wc -c < \$L) -gt 500000 ] && tail -n 200 \$L > \$L.tmp && mv \$L.tmp \$L
