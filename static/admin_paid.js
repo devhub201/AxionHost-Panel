@@ -37,7 +37,7 @@
     const opt = (rows, v, t) => rows.map(x => `<option value="${esc(x[v])}">${esc(t(x))}</option>`).join("");
     const quick = (id, vals) => `<div class="gv-q" data-q="${id}">${vals.map(v => `<button type="button" data-v="${v}">${v}</button>`).join("")}</div>`;
     const st = { mode: plans.length ? "tpl" : "custom", plan: plans[0] ? plans[0].key : "" };
-    pane.innerHTML = hdr("Give a VPS", "Create a VPS for a customer. Nothing is charged. You decide how long it runs; extend it later from VPS.") + `<div class="gv"><div class="card">
+    pane.innerHTML = hdr("Give a VPS", "Create a VPS for a customer. Nothing is charged. You decide how long it runs; extend it later from VPS.") + `<div class="gv-wrap"><div class="gv"><div class="card">
       <div class="sec"><h4>Customer</h4><input class="i" id="gu" autocomplete="off" placeholder="User ID, email or username"><div class="gv-who" id="gwho"></div></div>
       <div class="sec"><h4>Resources</h4>
         <div class="gv-seg" id="gseg"><button type="button" data-m="tpl">Template plan</button><button type="button" data-m="custom">Custom</button></div>
@@ -54,7 +54,7 @@
         <label class="f">VPS name (optional)</label><input class="i" id="gname" maxlength="32" placeholder="mc-eu-1"></div>
       <div class="msg" id="gmsg"></div><div class="row" style="margin-top:14px"><button class="btn w" id="gok">Create VPS</button></div></div>
       <div class="card gv-sum"><h4>Summary</h4><div class="big" id="gsn"></div><dl>
-        <dt>vCPU</dt><dd id="s1"></dd><dt>RAM</dt><dd id="s2"></dd><dt>Disk</dt><dd id="s3"></dd><dt>Node</dt><dd id="s4"></dd><dt>OS</dt><dd id="s5"></dd><dt>Runs for</dt><dd id="s6"></dd></dl><span class="free">Free for the customer</span></div></div>`;
+        <dt>vCPU</dt><dd id="s1"></dd><dt>RAM</dt><dd id="s2"></dd><dt>Disk</dt><dd id="s3"></dd><dt>Node</dt><dd id="s4"></dd><dt>OS</dt><dd id="s5"></dd><dt>Runs for</dt><dd id="s6"></dd></dl><span class="free">Free for the customer</span></div></div></div>`;
     const el = id => document.getElementById(id), num = id => parseInt(el(id).value, 10) || 0;
     const pick = () => plans.find(x => x.key === st.plan);
     const set = (id, v) => { const e = el(id); if (e.textContent !== v) { e.textContent = v; e.classList.remove("pop"); void e.offsetWidth; e.classList.add("pop"); } };
