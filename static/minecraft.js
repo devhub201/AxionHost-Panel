@@ -86,6 +86,14 @@
     if (r.ok && act !== "stop") for (let i = 0; i < 25 && S().STATE === "activating"; i++) { await sleep(2500); await refresh(); }
   }
 
+  async function repairWorld() {
+    if (W.pwr) return; if (!confirm("Repair the world? The damaged world is moved to a backup folder and the server creates a new one.")) return;
+    W.pwr = "repair"; paintHead(); const r = await mc("world_repair", {}, 120000);
+    if (r.ok) { W.st = parseStatus(r.text); toast("World repaired. The server is starting a new world."); } else toast(r.error, true);
+    W.pwr = ""; paintHead(); live();
+    if (r.ok) for (let i = 0; i < 25 && S().STATE === "activating"; i++) { await sleep(2500); await refresh(); }
+  }
+
   /* ---- log helpers ---- */
   const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
   function logHtml(raw, echo) {
@@ -99,7 +107,7 @@
 
   /* ---- tabs ---- */
   function tab() { const b = $("#mcb", root); if (!b) return; schedule(); ({ overview, console: consoleTab, files, plugins, backups, network, settings }[W.tab] || overview)(b); }
-  function live() { const b = $("#mcb", root); if (!b) return; if (W.tab === "overview") { fillLog($("#lg", b), false); playersBox(); joinBox(); const off = $("#off", b); if (off) off.hidden = running() || !W.st; } else if (W.tab === "console") { fillLog($("#lg", b), true); const ci = $("#cmd", b); if (ci) { ci.disabled = S().STATE !== "active"; ci.placeholder = S().STATE === "active" ? "Type a command, for example: say hello" : "Start the server to use the console"; } }
+  function live() { const b = $("#mcb", root); if (!b) return; if (W.tab === "overview") { fillLog($("#lg", b), false); playersBox(); joinBox(); const off = $("#off", b); if (off) off.hidden = running() || !W.st; const wf = $("#wfix", b); if (wf) wf.hidden = S().CRASH !== "world"; } else if (W.tab === "console") { fillLog($("#lg", b), true); const ci = $("#cmd", b); if (ci) { ci.disabled = S().STATE !== "active"; ci.placeholder = S().STATE === "active" ? "Type a command, for example: say hello" : "Start the server to use the console"; } }
     else if (W.tab === "network") { if (!(document.activeElement && document.activeElement.tagName === "INPUT")) network(b); } }
   function playersBox() { const el = $("#plb"); if (!el) return; const pl = (S().PLAYERS || "").split(",").filter(Boolean), cols = ["#f7e2a4", "#86efac", "#93c5fd", "#fca5a5", "#c4b5fd", "#fdba74"];
     el.innerHTML = pl.length ? pl.map(n => `<div class="p"><div class="av" style="background:${cols[(n.charCodeAt(0) + n.length) % cols.length]}">${esc(n[0].toUpperCase())}</div><b>${esc(n)}</b></div>`).join("") : `<div class="emp">${running() ? "Nobody is online" : "Server is offline"}</div>`; }
@@ -108,10 +116,11 @@
 
   function overview(b) {
     b.innerHTML = `<div id="off" class="msgbox" style="margin-bottom:16px" hidden><h3>Server is offline</h3><div class="sub">Start it to let players join.${S().STATE === "failed" ? " It crashed last time. Check the log below." : ""}</div><button class="btn w sm" id="so">Start server</button></div>
+      <div id="wfix" class="msgbox" style="margin-bottom:16px" hidden><h3>The world files are damaged</h3><div class="sub">The server cannot start because its world data is broken. This often happens when the disk was full. Repair moves the damaged world into a backup folder (nothing is deleted) and the server creates a fresh world.</div><button class="btn w sm" id="wfx">Repair world</button></div>
       <div class="g2"><div class="stack"><div class="term"><div class="bar"><b>Latest activity</b><span class="sp"></span><button id="oc">Open console</button></div><div class="log sm" id="lg"></div></div></div>
       <div class="stack"><div class="pn"><div class="hd"><h3>Join address</h3></div><div id="jn"></div></div><div class="pn"><div class="hd"><h3>Players online</h3></div><div class="pl" id="plb"></div></div>
       <div class="pn"><div class="hd"><h3>Quick actions</h3></div><div class="row2"><button class="btn sm" id="qs">Save world</button><button class="btn sm" id="qb">Back up now</button><button class="btn sm" id="qf">Open files</button></div></div></div></div>`;
-    $("#oc", b).onclick = () => { W.tab = "console"; location.hash = "console"; paintTabs(); tab(); }; $("#so", b).onclick = () => power("start");
+    $("#oc", b).onclick = () => { W.tab = "console"; location.hash = "console"; paintTabs(); tab(); }; $("#so", b).onclick = () => power("start"); $("#wfx", b).onclick = repairWorld;
     $("#qs", b).onclick = async () => { const r = await mc("cmd", { cmd: "save-all flush" }); toast(r.ok ? "World saved" : r.error, !r.ok); };
     $("#qb", b).onclick = () => { W.tab = "backups"; location.hash = "backups"; paintTabs(); tab(); setTimeout(() => { const x = $("#mk"); x && x.click(); }, 50); };
     $("#qf", b).onclick = () => { W.tab = "files"; location.hash = "files"; paintTabs(); tab(); }; live();

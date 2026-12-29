@@ -65,4 +65,10 @@ for bad in (dict(cpu=0, ram=2, disk=10), dict(cpu=2, ram=0, disk=10), dict(cpu=2
     st, j = ca.j("post", "/api/admin/vps", dict(user="cust@x.com", plan="custom", custom=bad, node=nid, image=img["key"], name="badc"))
     check("custom refused: %s" % bad, st == 400 and db.execute("SELECT COUNT(*) FROM servers").fetchone()[0] == n0, (st, j))
 st, j = cu.j("post", "/api/admin/vps", dict(user="cust@x.com", plan="custom", custom=dict(cpu=2, ram=2, disk=10), node=nid, image=img["key"], name="evil2")); check("customer cannot give a custom VPS", st in (401, 403, 404), st)
+st, j = ca.j("post", "/api/admin/vps", dict(user="cust@x.com", plan="custom", custom=dict(cpu=1, ram=1, disk=10), node=nid, image=img["key"], name="ports-vps", days=5, ports=4)); check("give VPS with a port limit", st == 200, (st, j))
+check("port limit stored on the VPS", db.execute("SELECT ports_limit FROM servers WHERE id=?", (j.get("id"),)).fetchone()[0] == 4)
+n0 = db.execute("SELECT COUNT(*) FROM servers").fetchone()[0]
+try: ops.staff_deploy(db, cfg, 1, "cust@x.com", "custom", nid, img["key"], "ports-bad", 5, "", "", dict(cpu=1, ram=1, disk=10), 9999); refused = False
+except ops.OpError: refused = True
+check("absurd port limit refused", refused and db.execute("SELECT COUNT(*) FROM servers").fetchone()[0] == n0)
 print("paid tests: %d passed, %d failed" % (PASS, FAIL)); sys.exit(1 if FAIL else 0)

@@ -10,7 +10,7 @@ JAR_ANY_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,100}\.jar(\.disabled)?$")
 BK_RE = re.compile(r"^mc-\d{8}-\d{6}\.tar\.gz$")
 CDN_RE = re.compile(r"^https://cdn\.modrinth\.com/data/[A-Za-z0-9/_.%+-]{1,300}\.jar$")
 ADDR_RE = re.compile(r"^[A-Za-z0-9.-]{3,120}(:\d{2,5})?$")
-OPS = ("status", "start", "stop", "restart", "cmd", "ls", "read", "write", "mkdir", "rm", "rename", "plugins", "plugin_install", "plugin_remove", "backups", "backup_create", "backup_restore", "backup_delete", "playit_install", "playit_remove", "addr_set")
+OPS = ("status", "start", "stop", "restart", "cmd", "ls", "read", "write", "mkdir", "rm", "rename", "plugins", "plugin_install", "plugin_remove", "backups", "backup_create", "backup_restore", "backup_delete", "playit_install", "playit_remove", "addr_set", "world_repair")
 
 def rel(p):
     p = str(p or "").strip().strip("/")
@@ -24,6 +24,14 @@ def rel(p):
 HEAD = r'''export LC_ALL=C.UTF-8; R=/opt/minecraft
 [ -d "$R" ] || { echo "AXMC_ERR Minecraft is not installed on this VPS"; exit 0; }
 path() { P=$(realpath -m -- "$R/$1") || exit 0; case "$P" in "$R"|"$R"/*) ;; *) echo "AXMC_ERR That path is not allowed"; exit 0;; esac; }
+'''
+WORLD_REPAIR = r'''LN=$(grep -s '^level-name=' "$R/server.properties" | head -1 | cut -d= -f2- | tr -d '\r'); [ -n "$LN" ] || LN=world
+case "$LN" in */*|.*|*..*) echo "AXMC_ERR Unusual world name in server.properties. Fix level-name first."; exit 0;; esac
+M="$R/.axion_repaired"; if [ -f "$M" ] && [ $(( $(date +%s) - $(stat -c %Y "$M" 2>/dev/null || echo 0) )) -lt 600 ]; then echo "AXMC_ERR The world was repaired a moment ago. Give the server a minute to start."; exit 0; fi
+B=/opt/minecraft-backups/broken-world-$(date +%Y%m%d-%H%M%S); mkdir -p "$B"; chmod 700 /opt/minecraft-backups "$B" 2>/dev/null
+systemctl stop minecraft 2>&1 | tail -1
+for d in "$LN" "${LN}_nether" "${LN}_the_end"; do if [ -e "$R/$d" ]; then mv -- "$R/$d" "$B/" || { echo "AXMC_ERR Could not move $d (is the disk full?)"; exit 0; }; fi; done
+touch "$M"; systemctl reset-failed minecraft 2>/dev/null; systemctl start minecraft 2>&1 | tail -2; sleep 2
 '''
 STATUS = r'''echo AXMC_OK
 echo "STATE $(systemctl is-active minecraft 2>/dev/null | head -1)"
@@ -46,6 +54,9 @@ echo "PLAYIT $(systemctl is-active playit 2>/dev/null | head -1)"
 PL=$(journalctl -u playit -n 300 --no-pager 2>/dev/null)
 echo "CLAIM $(printf '%s\n' "$PL" | grep -o 'https://playit\.gg/[A-Za-z0-9/_?=&-]*' | tail -1)"
 echo "TUNNEL $(printf '%s\n' "$PL" | grep -oE '[a-z0-9-]+(\.[a-z0-9-]+)*\.(ply\.gg|joinmc\.link|playit\.plus)(:[0-9]+)?' | tail -1)"
+echo "NRESTART $(systemctl show -p NRestarts --value minecraft 2>/dev/null | head -1)"
+CR=""; if [ "$(systemctl is-active minecraft 2>/dev/null)" != active ]; then journalctl -u minecraft -n 150 --no-pager 2>/dev/null | grep -qE 'Failed to load datapacks|No key dimensions|No key seed|Failed to read level\.dat|Exception reading .*level\.dat' && CR=world; fi
+echo "CRASH $CR"
 echo AXMC_LOG
 if [ -f "$R/logs/latest.log" ]; then tail -n 160 "$R/logs/latest.log"; else journalctl -u minecraft -n 160 --no-pager 2>/dev/null; fi
 '''
@@ -82,6 +93,7 @@ def build(op, a):
     if op not in OPS: raise ValueError("Unknown action")
     q = shlex.quote
     if op == "status": return HEAD + STATUS
+    if op == "world_repair": return HEAD + WORLD_REPAIR + STATUS
     if op in ("start", "stop", "restart"): return HEAD + "systemctl %s minecraft 2>&1 | tail -3; sleep 2\n" % op + STATUS
     if op == "cmd":
         c = str(a.get("cmd", "")).strip().lstrip("/")

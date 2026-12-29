@@ -51,17 +51,18 @@
           <div><label class="f" style="margin-top:0">Operating system</label><select class="i" id="gi">${opt(imgs, "key", x => x.label)}</select></div></div>
         <div class="grid g2"><div><label class="f">Runs for (days)</label><input class="i" id="gd" type="number" min="1" max="3650" value="30">${quick("gd", [7, 30, 90, 365])}</div>
           <div><label class="f">Public IP</label><select class="i" id="gip"><option value="">None (SSH on node IP + port)</option></select></div></div>
-        <label class="f">VPS name (optional)</label><input class="i" id="gname" maxlength="32" placeholder="mc-eu-1"></div>
+        <div class="grid g2"><div><label class="f">VPS name (optional)</label><input class="i" id="gname" maxlength="32" placeholder="mc-eu-1"></div>
+          <div><label class="f">Public port forwards</label><input class="i" id="gpl" type="number" min="0" max="500" placeholder="Site default"></div></div></div>
       <div class="msg" id="gmsg"></div><div class="row" style="margin-top:14px"><button class="btn w" id="gok">Create VPS</button></div></div>
       <div class="card gv-sum"><h4>Summary</h4><div class="big" id="gsn"></div><dl>
-        <dt>vCPU</dt><dd id="s1"></dd><dt>RAM</dt><dd id="s2"></dd><dt>Disk</dt><dd id="s3"></dd><dt>Node</dt><dd id="s4"></dd><dt>OS</dt><dd id="s5"></dd><dt>Runs for</dt><dd id="s6"></dd></dl><span class="free">Free for the customer</span></div></div></div>`;
+        <dt>vCPU</dt><dd id="s1"></dd><dt>RAM</dt><dd id="s2"></dd><dt>Disk</dt><dd id="s3"></dd><dt>Node</dt><dd id="s4"></dd><dt>OS</dt><dd id="s5"></dd><dt>Runs for</dt><dd id="s6"></dd><dt>Port forwards</dt><dd id="s7"></dd></dl><span class="free">Free for the customer</span></div></div></div>`;
     const el = id => document.getElementById(id), num = id => parseInt(el(id).value, 10) || 0;
     const pick = () => plans.find(x => x.key === st.plan);
     const set = (id, v) => { const e = el(id); if (e.textContent !== v) { e.textContent = v; e.classList.remove("pop"); void e.offsetWidth; e.classList.add("pop"); } };
     const sum = () => {
       const c = st.mode === "custom", p = pick(), cpu = c ? num("gc") : p ? p.cpu : 0, ram = c ? num("gr") : p ? p.ram : 0, dk = c ? num("gk") : p ? p.disk : 0;
       el("gsn").textContent = c ? "Custom" : p ? p.name : "No plan"; set("s1", cpu + " cores"); set("s2", ram + " GB"); set("s3", dk + " GB");
-      set("s4", el("gn").selectedOptions[0] ? el("gn").selectedOptions[0].textContent : "-"); set("s5", el("gi").selectedOptions[0] ? el("gi").selectedOptions[0].textContent : "-"); set("s6", num("gd") + " days");
+      set("s4", el("gn").selectedOptions[0] ? el("gn").selectedOptions[0].textContent : "-"); set("s5", el("gi").selectedOptions[0] ? el("gi").selectedOptions[0].textContent : "-"); set("s6", num("gd") + " days"); set("s7", el("gpl").value === "" ? "Site default" : String(num("gpl")));
       $$("[data-q]", pane).forEach(g => { const v = num(g.dataset.q); $$("button", g).forEach(b => b.classList.toggle("on", +b.dataset.v === v)); });
     };
     const view = () => {
@@ -72,7 +73,7 @@
     el("gseg").onclick = e => { const b = e.target.closest("button"); if (b) { st.mode = b.dataset.m; view(); } };
     $$(".gv-plan").forEach(b => b.onclick = () => { st.plan = b.dataset.k; view(); });
     $$("[data-q]", pane).forEach(g => g.onclick = e => { const b = e.target.closest("button"); if (b) { el(g.dataset.q).value = b.dataset.v; sum(); } });
-    ["gc", "gr", "gk", "gd", "gn", "gi"].forEach(id => el(id).addEventListener("input", sum));
+    ["gc", "gr", "gk", "gd", "gn", "gi", "gpl"].forEach(id => el(id).addEventListener("input", sum));
     const loadIps = async () => { const x = await api("GET", "/api/admin/ips?node=" + el("gn").value), free = x.ok ? x.rows.filter(i => !i.server_id) : [];
       el("gip").innerHTML = '<option value="">None (SSH on node IP + port)</option>' + (free.length ? '<option value="auto">Auto: next free IP</option>' : "") + free.map(i => `<option value="${i.id}">${esc(i.ip)}</option>`).join(""); };
     el("gn").addEventListener("change", loadIps); loadIps(); view();
@@ -85,7 +86,7 @@
     });
     el("gok").onclick = async e => {
       const b = e.currentTarget, m = el("gmsg"); m.className = "msg"; m.textContent = "";
-      const d = { user: el("gu").value, node: +el("gn").value, image: el("gi").value, name: el("gname").value, days: num("gd"), public_ip: el("gip").value };
+      const d = { user: el("gu").value, node: +el("gn").value, image: el("gi").value, name: el("gname").value, days: num("gd"), public_ip: el("gip").value, ports: el("gpl").value };
       if (st.mode === "custom") { d.plan = "custom"; d.custom = { cpu: num("gc"), ram: num("gr"), disk: num("gk") }; } else d.plan = st.plan;
       const x = await api("POST", "/api/admin/vps", d);
       if (!x.ok) { m.textContent = x.error || "Failed"; return; }

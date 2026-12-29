@@ -54,4 +54,25 @@ class Live(unittest.TestCase):
         for n in ("../etc", "mc-1.tar.gz", "mc-20260101-000000.tar.gz;id", ""):
             for op in ("backup_restore", "backup_delete"):
                 with self.assertRaises(ValueError): mc_ops.build(op, {"name": n})
+    def test_world_repair_moves_world_and_restarts(self):
+        for d in ("world", "world_nether", "world_the_end"): os.makedirs(self.R + "/" + d); open(self.R + "/" + d + "/level.dat", "w").write("")
+        os.makedirs(self.R + "/keepme"); ok, t = self.run_op("world_repair"); self.assertTrue(ok, t)
+        for d in ("world", "world_nether", "world_the_end"): self.assertFalse(os.path.exists(self.R + "/" + d), d)
+        self.assertTrue(os.path.isdir(self.R + "/keepme")); self.assertTrue(os.path.isdir(self.R + "/plugins"))
+        broken = [x for x in os.listdir(self.B) if x.startswith("broken-world-")]; self.assertEqual(len(broken), 1)
+        self.assertTrue(os.path.exists(self.B + "/" + broken[0] + "/world/level.dat")); self.assertTrue(os.path.exists(self.B + "/" + broken[0] + "/world_nether"))
+        log = open(self.d + "/sysctl.log").read(); self.assertIn("stop minecraft", log); self.assertIn("start minecraft", log)
+    def test_world_repair_uses_level_name_and_is_rate_limited(self):
+        open(self.R + "/server.properties", "w").write("level-name=Lobby\nserver-port=25565\n")
+        for d in ("Lobby", "Lobby_nether", "world"): os.makedirs(self.R + "/" + d)
+        ok, t = self.run_op("world_repair"); self.assertTrue(ok, t); self.assertFalse(os.path.exists(self.R + "/Lobby")); self.assertTrue(os.path.isdir(self.R + "/world"), "an unrelated 'world' must stay")
+        os.makedirs(self.R + "/Lobby"); ok, t = self.run_op("world_repair"); self.assertFalse(ok); self.assertIn("a moment ago", t); self.assertTrue(os.path.isdir(self.R + "/Lobby"), "second repair must not touch the fresh world")
+    def test_world_repair_refuses_odd_level_name(self):
+        open(self.R + "/server.properties", "w").write("level-name=../etc\n"); ok, t = self.run_op("world_repair"); self.assertFalse(ok); self.assertIn("Unusual world name", t)
+    def test_status_flags_damaged_world(self):
+        j = self.bin + "/journalctl"; open(j, "w").write("#!/bin/sh\n[ -n \"$FAKE_JOURNAL\" ] && echo 'java[1]: java.lang.IllegalStateException: No key dimensions in MapLike[{}]'\nexit 0\n"); os.chmod(j, 0o755)
+        ok, t = self.run_op("status", FAKE_STATE="activating", FAKE_JOURNAL="1"); self.assertTrue(ok); self.assertIn("\nCRASH world\n", "\n" + t.split("AXMC_LOG")[0] + "\n")
+        ok, t = self.run_op("status", FAKE_STATE="activating"); self.assertIn("\nCRASH \n", "\n" + t.split("AXMC_LOG")[0] + "\n")
+        ok, t = self.run_op("status", FAKE_STATE="active", FAKE_JOURNAL="1"); self.assertIn("\nCRASH \n", "\n" + t.split("AXMC_LOG")[0] + "\n")
+
 if __name__ == "__main__": unittest.main()

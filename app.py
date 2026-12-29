@@ -93,7 +93,7 @@ def create_app(cfg=None, http=None):
     def srv_dict(r, reveal=False):
         n = db.execute("SELECT name,location,flag,host,pub_ip,direct_ssh FROM nodes WHERE id=?", (r["node_id"],)).fetchone()
         d = {k: r[k] for k in ("id", "name", "plan_key", "plan_name", "container", "image_key", "type", "cpu", "ram", "disk", "price", "status",
-                               "suspended", "suspend_reason", "ssh_port", "auto_renew", "pw_login", "created_at", "expires_at")}
+                               "suspended", "suspend_reason", "ports_limit", "ssh_port", "auto_renew", "pw_login", "created_at", "expires_at")}
         d["disk_info"] = core.disk_info(r)
         d["node"] = dict(n) if n else None
         d["direct_ssh"] = bool(n["direct_ssh"]) if n else True
@@ -451,7 +451,7 @@ def create_app(cfg=None, http=None):
         n = db.execute("SELECT host,flag,name,pub_ip FROM nodes WHERE id=?", (r["node_id"],)).fetchone(); s = S()
         return ok(host=host_for(r), snapshots=[dict(id=x["id"], name=x["name"], status=x["status"], size=x["size"], created=x["created"], note=x["note"]) for x in db.execute("SELECT * FROM snapshots WHERE server_id=? ORDER BY id DESC", (sid,))],
                   ports=[dict(id=x["id"], public=x["public_port"], target=x["target_port"], proto=x["proto"], status=x["status"]) for x in db.execute("SELECT * FROM port_forwards WHERE server_id=? ORDER BY id", (sid,))],
-                  limits=dict(snapshots=geti(s, "snapshots_per_server"), ports=geti(s, "ports_per_server")), boost=ops.boost_state(db, r), ping=node_ping(r["node_id"]), nested=r["nested_state"] or "")
+                  limits=dict(snapshots=geti(s, "snapshots_per_server"), ports=ops.ports_limit(db, r)), range=list(ops.port_range(db)), boost=ops.boost_state(db, r), ping=node_ping(r["node_id"]), nested=r["nested_state"] or "")
 
     def host_for(r):
         """Address to connect to for a VPS: its own public IP if it has one, else its node's shared address."""
@@ -499,7 +499,7 @@ def create_app(cfg=None, http=None):
             if db.execute("SELECT COUNT(*) FROM mc_cmds WHERE server_id=? AND status IN ('queued','running')", (sid,)).fetchone()[0] >= 6: return err("Too many requests at once. Wait a moment.")
             cid = db.execute("INSERT INTO mc_cmds(server_id,user_id,op,args,created) VALUES(?,?,?,?,?)", (sid, current()["id"], op, json.dumps(args), now())).lastrowid
             ops.queue(db, sid, "mc", dict(cmd=cid))
-        if op in ("start", "stop", "restart", "rm", "write", "rename", "plugin_install", "plugin_remove", "backup_create", "backup_restore", "backup_delete", "playit_install", "playit_remove"): audit(db, current()["id"], "mc." + op, sid, str(args.get("path") or args.get("name") or "")[:80], ip())
+        if op in ("start", "stop", "restart", "rm", "write", "rename", "plugin_install", "plugin_remove", "backup_create", "backup_restore", "backup_delete", "playit_install", "playit_remove", "world_repair"): audit(db, current()["id"], "mc." + op, sid, str(args.get("path") or args.get("name") or "")[:80], ip())
         return ok(id=cid)
 
     @app.get("/api/servers/<int:sid>/mc/<int:cid>")
@@ -577,7 +577,7 @@ def create_app(cfg=None, http=None):
     @app.post("/api/servers/<int:sid>/ports")
     @api(rate=(20, 300))
     def port_new(sid):
-        d = body(); return run(lambda: ops.port_add(db, current()["id"], sid, d.get("port"), str(d.get("proto") or "tcp"), ip()))
+        d = body(); return run(lambda: ops.port_add(db, current()["id"], sid, d.get("port"), str(d.get("proto") or "tcp"), ip(), d.get("public")))
 
     @app.post("/api/servers/<int:sid>/ports/<int:fid>/delete")
     @api(rate=(30, 300))
@@ -797,7 +797,7 @@ def create_app(cfg=None, http=None):
     @A("admin", rate=(20, 60))
     def a_give_vps():
         d = body()
-        return run(lambda: dict(id=ops.staff_deploy(db, cfg, current()["id"], d.get("user"), d.get("plan"), d.get("node"), d.get("image"), d.get("name"), geti(d, "days"), ip(), d.get("public_ip") or "", d.get("custom") if isinstance(d.get("custom"), dict) else None)))
+        return run(lambda: dict(id=ops.staff_deploy(db, cfg, current()["id"], d.get("user"), d.get("plan"), d.get("node"), d.get("image"), d.get("name"), geti(d, "days"), ip(), d.get("public_ip") or "", d.get("custom") if isinstance(d.get("custom"), dict) else None, d.get("ports"))))
 
     @app.get("/api/admin/ips")
     @A("support")
@@ -1189,7 +1189,7 @@ def create_app(cfg=None, http=None):
         d = body()
         try: days = int(d.get("days") or 0)
         except (TypeError, ValueError): return err("Invalid days")
-        return run(lambda: (ops.admin_server(db, current()["id"], sid, d.get("action"), str(d.get("reason") or ""), days, ip()), {})[1])
+        return run(lambda: (ops.admin_server(db, current()["id"], sid, d.get("action"), str(d.get("reason") or ""), days, ip(), d.get("ports")), {})[1])
 
     @app.get("/api/admin/jobs")
     @A("support")

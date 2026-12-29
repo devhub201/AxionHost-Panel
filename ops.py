@@ -229,7 +229,7 @@ def set_ban(db, actor, uid, banned, reason="", ip=""):
         if banned: db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         audit(db, actor, "user.ban" if banned else "user.unban", uid, reason, ip)
 
-def admin_server(db, actor, sid, act, reason="", days=0, ip=""):
+def admin_server(db, actor, sid, act, reason="", days=0, ip="", ports=None):
     r = db.execute("SELECT * FROM servers WHERE id=? AND deleted=0", (sid,)).fetchone()
     if not r: raise OpError("Server not found", 404)
     with tx(db):
@@ -243,6 +243,13 @@ def admin_server(db, actor, sid, act, reason="", days=0, ip=""):
             db.execute("UPDATE servers SET expires_at=? WHERE id=?", (new_exp, sid))
             if days > 0 and new_exp > now() and r["suspended"] and (r["suspend_reason"] or "").startswith("billing"):
                 db.execute("UPDATE servers SET suspended=0,suspend_reason='' WHERE id=?", (sid,)); queue(db, sid, "start")
+        elif act == "ports":
+            if ports in (None, ""): db.execute("UPDATE servers SET ports_limit=NULL WHERE id=?", (sid,)); reason = "site default"
+            else:
+                try: n = int(ports)
+                except (TypeError, ValueError): raise OpError("Ports must be a number")
+                if not 0 <= n <= 500: raise OpError("Ports must be 0-500")
+                db.execute("UPDATE servers SET ports_limit=? WHERE id=?", (n, sid)); reason = "limit %d" % n
         elif act in ("delete", "start", "stop", "restart"):
             queue(db, sid, act)
             if act == "delete": db.execute("UPDATE servers SET status='deleting' WHERE id=?", (sid,))
@@ -303,6 +310,16 @@ def snapshot_delete(db, uid, sid, snid, ip=""):
         db.execute("UPDATE snapshots SET status='deleting' WHERE id=?", (snid,)); queue(db, sid, "snapdel", dict(id=snid)); audit(db, uid, "snapshot.delete", sid, sn["name"], ip)
 
 # ---------------- extra public ports ----------------
+def port_range(db):
+    m = re.match(r"^(\d{2,5})-(\d{2,5})$", core.get_settings(db).get("port_range") or "")
+    return (int(m.group(1)), int(m.group(2))) if m else (30000, 39999)
+
+def ports_limit(db, r):
+    """How many public ports this VPS may forward: its own limit if the admin set one, else the site default."""
+    try: v = r["ports_limit"]
+    except (IndexError, KeyError): v = None
+    return int(v) if v is not None else geti(core.get_settings(db), "ports_per_server")
+
 def port_add(db, uid, sid, target, proto="tcp", ip="", public=None):
     r = owned(db, uid, sid)
     if not r: raise OpError("Server not found", 404)
@@ -312,9 +329,12 @@ def port_add(db, uid, sid, target, proto="tcp", ip="", public=None):
     except (TypeError, ValueError): raise OpError("Port must be a number")
     if not 1 <= target <= 65535: raise OpError("Port must be 1-65535")
     if proto not in ("tcp", "udp"): raise OpError("Protocol must be tcp or udp")
-    s = core.get_settings(db); lim = geti(s, "ports_per_server")
-    m = re.match(r"^(\d{2,5})-(\d{2,5})$", s.get("port_range") or "")
-    lo, hi = (int(m.group(1)), int(m.group(2))) if m else (30000, 39999)
+    lim = ports_limit(db, r); lo, hi = port_range(db)
+    if public in ("", 0): public = None
+    if public is not None:
+        try: public = int(public)
+        except (TypeError, ValueError): raise OpError("Public port must be a number")
+        if not lo <= public <= hi: raise OpError("Public port must be between %d and %d" % (lo, hi))
     with tx(db):
         if db.execute("SELECT COUNT(*) FROM port_forwards WHERE server_id=? AND status!='deleting'", (sid,)).fetchone()[0] >= lim: raise OpError("Port limit reached (%d). Remove one first." % lim)
         if db.execute("SELECT 1 FROM port_forwards WHERE server_id=? AND target_port=? AND proto=? AND status!='deleting'", (sid, target, proto)).fetchone(): raise OpError("That port is already forwarded")
@@ -322,7 +342,9 @@ def port_add(db, uid, sid, target, proto="tcp", ip="", public=None):
         free = [p for p in range(lo, hi + 1) if p not in used]
         if not free: raise OpError("No public ports left on this panel")
         if public is not None:                                                    # callers like the Apps installer need public == inner port
-            if int(public) not in free: raise OpError("Public port %s is not free" % public)
+            if int(public) not in free:
+                mine = db.execute("SELECT 1 FROM port_forwards WHERE server_id=? AND public_port=? AND status!='deleting'", (sid, int(public))).fetchone()
+                raise OpError("You already forward public port %d." % public if mine else "Public port %d is already taken by another VPS. Pick another one, or leave it empty to get a free port." % public)
             pub = int(public)
         else: pub = secrets.choice(free)
         fid = db.execute("INSERT INTO port_forwards(server_id,public_port,target_port,proto,created) VALUES(?,?,?,?,?)", (sid, pub, target, proto, now())).lastrowid
@@ -417,7 +439,7 @@ def ticket_thread(db, tid):
     return [dict(id=m["id"], staff=bool(m["staff"]), body=m["body"], at=m["created"], who=m["username"] or "user") for m in db.execute("SELECT m.*,u.username FROM ticket_msgs m LEFT JOIN users u ON u.id=m.user_id WHERE m.ticket_id=? ORDER BY m.id", (tid,))]
 
 
-def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, days=0, ip="", public_ip="", custom=None):
+def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, days=0, ip="", public_ip="", custom=None, ports=None):
     """Admin panel: give a VPS to an existing user (id, email or username). Never charges anything. days = how long it runs (0 = billing_days)."""
     ref = str(user_ref or "").strip()
     u = (db.execute("SELECT * FROM users WHERE id=?", (int(ref),)).fetchone() if ref.isdigit() else None) or \
@@ -433,8 +455,14 @@ def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, d
     elif want == "auto":
         if str(node_id or "auto") == "auto": node_id = pick_node(db, cfg)
         if not db.execute("SELECT 1 FROM ips WHERE node_id=? AND server_id IS NULL AND state='ok'", (int(node_id),)).fetchone(): raise OpError("No free IP on that node. Add IPs in Nodes -> IPs.")
+    if ports not in (None, ""):
+        try: ports = int(ports)
+        except (TypeError, ValueError): raise OpError("Ports must be a number")
+        if not 0 <= ports <= 500: raise OpError("Ports must be 0-500")
+    else: ports = None
     if custom: custom_plan(custom)                              # fail early, before an IP or node is touched
     sid = deploy(db, cfg, dict(u), plan_key, node_id or "auto", image_key, name, ip, staff=True, custom=custom or None)
+    if ports is not None: db.execute("UPDATE servers SET ports_limit=? WHERE id=?", (ports, sid))
     if want:
         try: ip_assign(db, actor, int(want) if want.isdigit() else 0, sid, ip, auto=(want == "auto"))
         except OpError as e: audit(db, actor, "admin.ip.assign_failed", sid, e.msg, ip)
@@ -654,7 +682,7 @@ def app_state(db, uid, sid):
         tasks.append(dict(id=t["id"], app=t["app"], status=t["status"], progress=t["progress"], step=t["step"], log=t["log"][-3000:], params=json.loads(t["params"] or "{}"), result=json.loads(t["result"] or "{}"),
                           error=t["error"], ports=json.loads(t["ports"] or "[]"), created=t["created"], updated=t["updated"]))
     return dict(enabled=st.get("apps_on") == "1", catalog=[apps_catalog.public_view(a) for a in apps_catalog.APPS], tasks=tasks, vps=dict(ram=int(r["ram"]), disk=int(r["disk"]), status=r["status"]),
-                ports=dict(limit=geti(st, "ports_per_server"), used=db.execute("SELECT COUNT(*) FROM port_forwards WHERE server_id=? AND status!='deleting'", (sid,)).fetchone()[0]))
+                ports=dict(limit=ports_limit(db, r), used=db.execute("SELECT COUNT(*) FROM port_forwards WHERE server_id=? AND status!='deleting'", (sid,)).fetchone()[0]))
 
 def _free_ports(db, n):
     s = core.get_settings(db); m = re.match(r"^(\d{2,5})-(\d{2,5})$", s.get("port_range") or "")
@@ -680,7 +708,7 @@ def app_install(db, uid, sid, app_id, params, ip="", secret_key=""):
     with tx(db):
         if db.execute("SELECT 1 FROM app_tasks WHERE server_id=? AND status IN ('queued','running')", (sid,)).fetchone(): raise OpError("Another app is still installing on this VPS. Wait for it to finish.")
         if app_id == "ptero":
-            lim = geti(core.get_settings(db), "ports_per_server"); have = db.execute("SELECT COUNT(*) FROM port_forwards WHERE server_id=? AND status!='deleting'", (sid,)).fetchone()[0]
+            lim = ports_limit(db, r); have = db.execute("SELECT COUNT(*) FROM port_forwards WHERE server_id=? AND status!='deleting'", (sid,)).fetchone()[0]
             if pub.get("mode") == "direct":
                 if have + 5 > lim: raise OpError("Direct mode needs 5 free port forwards (you have %d of %d free). Remove some on the Network tab or use Cloudflare mode." % (lim - have, lim))
             elif have + 2 > lim: raise OpError("This needs 2 free port forwards for game servers.")
