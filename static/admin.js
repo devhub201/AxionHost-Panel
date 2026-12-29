@@ -8,9 +8,10 @@ const hdr = (t, d, extra = "") => `<div class="row sp" style="margin-bottom:16px
 const tbl = (cols, rows) => `<div class="tw"><table><thead><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.join("") || `<tr><td colspan="${cols.length}" class="sub">Nothing here yet.</td></tr>`}</tbody></table></div>`;
 const yn = v => v ? '<span class="pill running"><i></i>on</span>' : '<span class="pill"><i></i>off</span>';
 
+const SKEL = '<div class="skh"></div><div class="skt"><div class="h"></div>' + '<div class="r"><i class="s"></i><i class="m"></i><i></i><i class="s"></i><i></i></div>'.repeat(6) + "</div>";
 function show(name) {
   $$("#side button").forEach(b => b.classList.toggle("on", b.dataset.s === name)); if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
-  pane.innerHTML = '<div class="sk"></div>'; (S[name] || S.overview)();
+  pane.innerHTML = name === "overview" || !S[name] ? '<div class="sk"></div>' : SKEL; (S[name] || S.overview)();
 }
 side.onclick = e => { const b = e.target.closest("button"); if (b) show(b.dataset.s); };
 

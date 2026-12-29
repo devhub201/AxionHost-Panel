@@ -290,7 +290,7 @@ def create_server_row(db, cfg, user, plan, node, image, name):
     cname = "axp-%d-%s" % (user["id"], secrets.token_hex(3))
     t = now()
     pw = gen_password()
-    if get_settings(db).get("paid_mode") != "1": add_bolts(db, user["id"], -plan_price(plan), "Deploy " + plan["name"] + (" (sale -%d%%)" % sale_active(plan) if sale_active(plan) else ""), cname)
+    if get_settings(db).get("paid_mode") != "1" and plan_price(plan) > 0: add_bolts(db, user["id"], -plan_price(plan), "Deploy " + plan["name"] + (" (sale -%d%%)" % sale_active(plan) if sale_active(plan) else ""), cname)
     cur = db.execute("""INSERT INTO servers(user_id,plan_key,plan_name,node_id,name,container,image_key,lxc_image,type,cpu,ram,disk,price,status,ssh_port,root_pw_enc,created_at,expires_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'provisioning',?,?,?,?)""",
         (user["id"], plan["key"], plan["name"], node["id"], name, cname, image["key"], image["lxc_image"], plan["type"], plan["cpu"], plan["ram"], plan["disk"],

@@ -797,7 +797,7 @@ def create_app(cfg=None, http=None):
     @A("admin", rate=(20, 60))
     def a_give_vps():
         d = body()
-        return run(lambda: dict(id=ops.staff_deploy(db, cfg, current()["id"], d.get("user"), d.get("plan"), d.get("node"), d.get("image"), d.get("name"), geti(d, "days"), ip(), d.get("public_ip") or "")))
+        return run(lambda: dict(id=ops.staff_deploy(db, cfg, current()["id"], d.get("user"), d.get("plan"), d.get("node"), d.get("image"), d.get("name"), geti(d, "days"), ip(), d.get("public_ip") or "", d.get("custom") if isinstance(d.get("custom"), dict) else None)))
 
     @app.get("/api/admin/ips")
     @A("support")

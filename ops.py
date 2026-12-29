@@ -111,14 +111,24 @@ def admin_deploy(db, cfg, actor, discord_id, discord_name, plan_key, node_id, im
     audit(db, actor, "server.admin_deploy", sid, "for user %s%s" % (user["id"], " (new account)" if pw else ""), ip)
     return dict(server_id=sid, user=db.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone(), password=pw, email=user["email"], new=pw is not None)
 
-def deploy(db, cfg, user, plan_key, node_id, image_key, name, ip="", staff=False):
+def custom_plan(c):
+    """Admin 'Custom' VPS: the admin types vCPU / RAM (GB) / disk (GB) instead of picking a template plan. Returns a plan-shaped dict (not stored in `plans`)."""
+    c = c if isinstance(c, dict) else {}
+    try: cpu, ram, disk = int(c.get("cpu")), int(c.get("ram")), int(c.get("disk"))
+    except (TypeError, ValueError): raise OpError("Custom plan: vCPU, RAM and disk must be whole numbers")
+    if not 1 <= cpu <= 64: raise OpError("Custom plan: vCPU must be 1-64")
+    if not 1 <= ram <= 256: raise OpError("Custom plan: RAM must be 1-256 GB")
+    if not 1 <= disk <= 4000: raise OpError("Custom plan: disk must be 1-4000 GB")
+    return dict(key="custom", name="Custom (%d vCPU, %d GB RAM)" % (cpu, ram), bolts=0, invites=0, cpu=cpu, ram=ram, disk=disk, type="container", blurb="", stock=-1, enabled=1, sort=0, sale_pct=0, sale_until=0)
+
+def deploy(db, cfg, user, plan_key, node_id, image_key, name, ip="", staff=False, custom=None):
     s = core.get_settings(db)
     if s.get("paid_mode") == "1" and not staff: raise OpError("Servers are set up by AxionHost. Contact support to get yours.", 403)
     name = (name or "").strip() or "my-server"
     if not NAME_RE.match(name): raise OpError("Server name: 2-32 letters, numbers, space . _ -")
     with tx(db):
         u = db.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
-        plan = db.execute("SELECT * FROM plans WHERE key=? AND enabled=1", (plan_key,)).fetchone()
+        plan = custom_plan(custom) if (custom and staff) else db.execute("SELECT * FROM plans WHERE key=? AND enabled=1", (plan_key,)).fetchone()
         if str(node_id) == "auto": node_id = pick_node(db, cfg)
         node = db.execute("SELECT * FROM nodes WHERE id=? AND enabled=1", (node_id,)).fetchone()
         img = db.execute("SELECT * FROM images WHERE key=? AND enabled=1", (image_key,)).fetchone()
@@ -407,7 +417,7 @@ def ticket_thread(db, tid):
     return [dict(id=m["id"], staff=bool(m["staff"]), body=m["body"], at=m["created"], who=m["username"] or "user") for m in db.execute("SELECT m.*,u.username FROM ticket_msgs m LEFT JOIN users u ON u.id=m.user_id WHERE m.ticket_id=? ORDER BY m.id", (tid,))]
 
 
-def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, days=0, ip="", public_ip=""):
+def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, days=0, ip="", public_ip="", custom=None):
     """Admin panel: give a VPS to an existing user (id, email or username). Never charges anything. days = how long it runs (0 = billing_days)."""
     ref = str(user_ref or "").strip()
     u = (db.execute("SELECT * FROM users WHERE id=?", (int(ref),)).fetchone() if ref.isdigit() else None) or \
@@ -423,14 +433,15 @@ def staff_deploy(db, cfg, actor, user_ref, plan_key, node_id, image_key, name, d
     elif want == "auto":
         if str(node_id or "auto") == "auto": node_id = pick_node(db, cfg)
         if not db.execute("SELECT 1 FROM ips WHERE node_id=? AND server_id IS NULL AND state='ok'", (int(node_id),)).fetchone(): raise OpError("No free IP on that node. Add IPs in Nodes -> IPs.")
-    sid = deploy(db, cfg, dict(u), plan_key, node_id or "auto", image_key, name, ip, staff=True)
+    if custom: custom_plan(custom)                              # fail early, before an IP or node is touched
+    sid = deploy(db, cfg, dict(u), plan_key, node_id or "auto", image_key, name, ip, staff=True, custom=custom or None)
     if want:
         try: ip_assign(db, actor, int(want) if want.isdigit() else 0, sid, ip, auto=(want == "auto"))
         except OpError as e: audit(db, actor, "admin.ip.assign_failed", sid, e.msg, ip)
     if days:
         if not 1 <= int(days) <= 3650: raise OpError("Days must be 1-3650")
         db.execute("UPDATE servers SET expires_at=? WHERE id=?", (now() + int(days) * 86400, sid))
-    audit(db, actor, "admin.vps.give", sid, "to user %s" % u["id"], ip)
+    audit(db, actor, "admin.vps.give", sid, "to user %s%s" % (u["id"], (" custom %(cpu)s vCPU/%(ram)s GB/%(disk)s GB" % custom) if custom else ""), ip)
     return sid
 
 

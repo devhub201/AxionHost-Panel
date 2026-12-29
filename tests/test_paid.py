@@ -52,4 +52,17 @@ for i in range(5):
 check("admin can give more VPS than the self-serve limit", st == 200, (st, j))
 uid = db.execute("SELECT id FROM users WHERE email='cust@x.com'").fetchone()[0]
 st, j = ca.j("post", "/api/admin/users/%d" % uid, dict(role="support")); check("owner sets role", st == 200 and db.execute("SELECT role FROM users WHERE id=?", (uid,)).fetchone()[0] == "support", (st, j))
+# custom plan: admin types vCPU / RAM / disk instead of picking a template
+st, j = ca.j("post", "/api/admin/vps", dict(user="cust@x.com", plan="custom", custom=dict(cpu=3, ram=6, disk=77), node=nid, image=img["key"], name="cust-custom", days=10)); check("admin gives a custom VPS", st == 200 and j.get("id"), (st, j))
+cr = db.execute("SELECT * FROM servers WHERE id=?", (j.get("id"),)).fetchone()
+check("custom specs stored", cr and (cr["cpu"], cr["ram"], cr["disk"], cr["plan_key"], cr["type"]) == (3, 6, 77, "custom", "container"), cr and dict(cr))
+check("custom plan name shows specs", cr and "3 vCPU" in cr["plan_name"] and "6 GB" in cr["plan_name"], cr and cr["plan_name"])
+check("custom runs for 10 days", cr and abs(cr["expires_at"] - core.now() - 10 * 86400) < 30)
+check("custom is audited", db.execute("SELECT 1 FROM audit WHERE action='admin.vps.give' AND detail LIKE '%custom 3 vCPU/6 GB/77 GB%'").fetchone() is not None)
+check("custom does not create a plan row", db.execute("SELECT 1 FROM plans WHERE key='custom'").fetchone() is None)
+for bad in (dict(cpu=0, ram=2, disk=10), dict(cpu=2, ram=0, disk=10), dict(cpu=2, ram=2, disk=0), dict(cpu=65, ram=2, disk=10), dict(cpu=2, ram=257, disk=10), dict(cpu=2, ram=2, disk=4001), dict(cpu="x", ram=2, disk=10), dict(cpu=2, ram=2)):
+    n0 = db.execute("SELECT COUNT(*) FROM servers").fetchone()[0]
+    st, j = ca.j("post", "/api/admin/vps", dict(user="cust@x.com", plan="custom", custom=bad, node=nid, image=img["key"], name="badc"))
+    check("custom refused: %s" % bad, st == 400 and db.execute("SELECT COUNT(*) FROM servers").fetchone()[0] == n0, (st, j))
+st, j = cu.j("post", "/api/admin/vps", dict(user="cust@x.com", plan="custom", custom=dict(cpu=2, ram=2, disk=10), node=nid, image=img["key"], name="evil2")); check("customer cannot give a custom VPS", st in (401, 403, 404), st)
 print("paid tests: %d passed, %d failed" % (PASS, FAIL)); sys.exit(1 if FAIL else 0)
