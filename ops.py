@@ -702,7 +702,10 @@ def app_install(db, uid, sid, app_id, params, ip="", secret_key=""):
     if r["status"] != "running": raise OpError("Start the VPS first")
     if int(r["ram"]) < a["ram"]: raise OpError("%s needs a VPS with at least %d GB RAM" % (a["name"], a["ram"]))
     if int(r["disk"]) < a["disk"] * 2: raise OpError("%s needs more disk space than this VPS has" % a["name"])
-    try: pub, sec, gen = apps_catalog.clean(a, params)
+    try:
+        pub, sec, gen = apps_catalog.clean(a, params)
+        if app_id == "atyro":
+            u, c, t = apps_catalog.parse_atyro(sec.pop("cmd", "")); pub = dict(controller=c); sec = dict(url=u, controller=c, token=t)
     except ValueError as e: raise OpError(str(e))
     fwd = []
     with tx(db):

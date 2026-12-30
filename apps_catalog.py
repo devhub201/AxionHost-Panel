@@ -86,6 +86,9 @@ APPS = [
  A("n8n", "n8n automation", "Automation", "Build workflows between apps, like Zapier, on your own VPS.", ram=2, disk=3, ports=[(5678, "http")], time="2-4 min", icon="n"),
  A("cloudflared", "Cloudflare Tunnel (cloudflared)", "Network", "Expose web apps on your own domain without opening ports. Paste the token from Cloudflare Zero Trust.", ram=1, disk=1, web=False, time="1-2 min", icon="C",
    fields=[F("token", "Tunnel token", "password", "", True, secret=True, regex=r"^[A-Za-z0-9_=+/.-]{40,900}$")]),
+ A("atyro", "Dedicated IPv4 (Atyro)", "Network", "Gives this VPS its own public IPv4 from an Atyro Cloud controller. The installer runs inside this VPS only, never on the host.", ram=1, disk=1, web=False, time="1-3 min", icon="I",
+   note="Paste the whole install command Atyro gave you (curl ... | sudo bash -s -- --controller ... --token ...). The token is used once and is not kept. Only use a controller you trust: its installer runs as root inside this VPS.",
+   fields=[F("cmd", "Atyro install command", "password", "", True, secret=True, maxlen=700)]),
  A("tailscale", "Tailscale", "Network", "Private network between your devices and this VPS.", ram=1, disk=1, web=False, time="1 min", icon="T",
    fields=[F("authkey", "Auth key (optional)", "password", "", False, secret=True, regex=r"^tskey-[A-Za-z0-9_-]{10,200}$", help="Without a key you get a login link in the result.")]),
 ]
@@ -149,6 +152,24 @@ systemctl restart netdata >/dev/null 2>&1 || true; res note "Netdata has no logi
 S["n8n"] = r'''need_docker; ax 55 "Starting n8n"; docker rm -f n8n >/dev/null 2>&1 || true; docker volume create n8n_data >/dev/null
 docker run -d --restart=always --name n8n -p 5678:5678 -e N8N_SECURE_COOKIE=false -e GENERIC_TIMEZONE=Asia/Kolkata -v n8n_data:/home/node/.n8n docker.n8n.io/n8nio/n8n >/dev/null || die "n8n did not start"
 res note "Open the link and create the owner account."; ax 100 "Done"'''
+S["atyro"] = r'''D=/root/.axapp; F=$D/atyro-install.sh; O=$D/atyro.out
+ax 12 "Downloading the installer"
+curl -fsS --max-time 30 --proto '=http,https' -o "$F" "$AX_URL" || die "Could not download the installer from the Atyro controller"
+[ "$(wc -c < "$F")" -lt 200000 ] && head -n1 "$F" | grep -q '^#!/usr/bin/env bash' || die "The download is not the Atyro installer"
+ax 30 "Running the installer (WireGuard tunnel and public IP)"
+if ! bash "$F" --controller "$AX_CONTROLLER" --token "$AX_TOKEN" --adapter vps_linux > "$O" 2>&1; then
+  grep -vF "$AX_TOKEN" "$O" | tail -n 6; rm -f "$F" "$O"; die "The Atyro installer failed. Check the token is new and the VPS allows WireGuard (ask support if it keeps failing)."
+fi
+grep -vF "$AX_TOKEN" "$O" | tail -n 4
+IP=$(sed -n 's/^.*Public IPv4 \([0-9.]*\)\/32.*$/\1/p' "$O" | tail -n 1)
+[ -n "$IP" ] || IP=$(sed -n 's/^ASSIGNED_IP="\(.*\)"/\1/p' /etc/atyro/agent.env 2>/dev/null | head -n 1)
+rm -f "$F" "$O"
+echo "$IP" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || die "The installer finished but no IP was reported"
+ip -4 addr show | grep -q " $IP/" || die "The IP $IP was not added to this VPS network"
+ax 85 "Checking the connection"; res ip "$IP"
+OUT=$(curl -fsS --interface "$IP" --max-time 12 https://api.ipify.org 2>/dev/null || true); res outbound "${OUT:-not confirmed yet}"
+systemctl is-active atyro-agent >/dev/null 2>&1 && res agent "running" || res agent "not running"
+res note "Your dedicated IP is $IP. Connect to it on any port from outside, for example ssh root@$IP. Keep this VPS running so the tunnel stays up."; ax 100 "Done"'''
 S["cloudflared"] = r'''ax 25 "Adding the Cloudflare repository"; need gnupg
 mkdir -p --mode=0755 /usr/share/keyrings; curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings/cloudflare-main.gpg || die "Could not reach pkg.cloudflare.com"
 echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' > /etc/apt/sources.list.d/cloudflared.list
@@ -246,6 +267,17 @@ def ptero_script():
     with open(os.path.join(HERE, "apps", "ptero_install.sh")) as f: return f.read()
 
 # ---------------------------------------------------------------- validation
+_ATY_URL = re.compile(r"(https?://([A-Za-z0-9.-]{1,200})(?::(\d{2,5}))?/api/v1/deployments/[0-9a-f-]{36}/install\.sh)")
+_ATY_CTL = re.compile(r"--controller[ =](https?://([A-Za-z0-9.-]{1,200})(?::(\d{2,5}))?)(?=\s|$)")
+_ATY_TOK = re.compile(r"--token[ =]([A-Za-z0-9_.-]{20,200})(?=\s|$)")
+
+def parse_atyro(cmd):
+    """Pull url, controller and token out of the pasted command. Raises ValueError. Nothing from it is ever run as shell."""
+    u, c, t = _ATY_URL.search(cmd or ""), _ATY_CTL.search(cmd or ""), _ATY_TOK.search(cmd or "")
+    if not (u and c and t): raise ValueError("That does not look like an Atyro install command. Paste the whole command, including --controller and --token.")
+    if (u.group(2), u.group(3)) != (c.group(2), c.group(3)): raise ValueError("The installer link and the controller are on different servers. Copy the command again.")
+    return u.group(1), c.group(1), t.group(1)
+
 def public_view(a):
     return {k: a[k] for k in ("id", "name", "cat", "desc", "ram", "disk", "ports", "fields", "icon", "time", "note", "web")}
 

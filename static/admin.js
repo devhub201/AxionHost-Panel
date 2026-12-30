@@ -3,7 +3,15 @@
 const RANK = { user: 0, support: 1, admin: 2, owner: 3 }, ROLE = $("#adm").dataset.role, ME = +$("#adm").dataset.me, canW = RANK[ROLE] >= 2, isOwner = ROLE === "owner";
 const pane = $("#pane"), side = $("#side");
 const SECTIONS = [["overview", "Overview"], ["users", "Users"], ["servers", "Servers"], ["plans", "Plans"], ["nodes", "Nodes"], ["images", "OS images"], ["promos", "Promo codes"], ["quests", "Quests"], ["settings", "Site settings"], ["tickets", "Tickets"], ["jobs", "Jobs"], ["ledger", "BOLTs ledger"], ["audit", "Audit log"]];
-side.innerHTML = SECTIONS.map(([k, l]) => `<button data-s="${k}">${l}</button>`).join("");
+const NAVIC = { overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>', users: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>', tickets: '<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>', servers: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>', give: '<rect x="3" y="8" width="18" height="13" rx="2"/><path d="M12 8v13M3 13h18M7.500 8a2.500 2.500 0 0 1 0-5C10 3 12 8 12 8s2-5 4.500-5a2.500 2.500 0 0 1 0 5"/>', nodes: '<circle cx="12" cy="5" r="2.500"/><circle cx="5" cy="19" r="2.500"/><circle cx="19" cy="19" r="2.500"/><path d="M12 7.500v4M12 11.500l-6 5.500M12 11.500l6 5.500"/>', plans: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>', images: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>', jobs: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>', audit: '<path d="M12 2l8 4v6c0 5-3.500 8.500-8 10-4.500-1.500-8-5-8-10V6z"/><path d="m9 12 2 2 4-4"/>', promos: '<path d="M19 5 5 19"/><circle cx="7" cy="7" r="2.500"/><circle cx="17" cy="17" r="2.500"/>', quests: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>', ledger: '<path d="M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2z"/><path d="M9 8h6M9 12h6"/>' };
+const NAVGROUPS = [["", ["overview"]], ["People", ["users", "tickets"]], ["Servers", ["servers", "give", "nodes", "plans", "images"]], ["Growth", ["promos", "quests", "ledger"]], ["System", ["jobs", "settings", "audit"]]];
+/* The admin area has its own sidebar (the user sidebar is hidden here). Sections are grouped, each with an icon. */
+function navHtml(list) {
+  const has = new Map(list), rail = document.querySelector(".rail"), site = (rail && rail.querySelector(".brand span") || {}).textContent || "AxionHost", me = rail && rail.querySelector(".me");
+  const grp = NAVGROUPS.map(([t, ks]) => { const items = ks.filter(k => has.has(k)).map(k => `<button data-s="${k}"><svg class="ico" viewBox="0 0 24 24">${NAVIC[k] || ""}</svg><span>${has.get(k)}</span></button>`).join(""); return items ? `<div class="ng">${t ? `<div class="nt">${t}</div>` : ""}${items}</div>` : ""; }).join("");
+  return `<a class="ab" href="/dashboard"><svg><use href="#A"/></svg><span>${esc(site)}</span><em>Admin</em></a><a class="ah" href="/dashboard"><svg class="ico" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>Back to panel</a>${grp}<div class="grow"></div>${me ? `<a class="ame" href="/settings">${me.innerHTML}</a>` : ""}`;
+}
+side.innerHTML = navHtml(SECTIONS);
 const hdr = (t, d, extra = "") => `<div class="row sp" style="margin-bottom:16px"><div><h3 style="font-size:20px">${t}</h3><div class="sub">${d || ""}</div></div>${extra}</div>`;
 const tbl = (cols, rows) => `<div class="tw"><table><thead><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.join("") || `<tr><td colspan="${cols.length}" class="sub">Nothing here yet.</td></tr>`}</tbody></table></div>`;
 const yn = v => v ? '<span class="pill running"><i></i>on</span>' : '<span class="pill"><i></i>off</span>';
@@ -101,7 +109,7 @@ S.ledger = async () => { cur = "ledger"; const r = await api("GET", "/api/admin/
 S.audit = async () => { cur = "audit"; const r = await api("GET", "/api/admin/audit"); if (!r.ok) return; pane.innerHTML = hdr("Audit log", "Every sensitive action, with who and from where.") + tbl(["When", "Actor", "Action", "Target", "Detail", "IP"], r.rows.map(x => `<tr><td class="sub">${dt(x.created)}</td><td>${esc(x.actor_name || "system")}</td><td><code>${esc(x.action)}</code></td><td>${esc(x.target)}</td><td class="sub">${esc(x.detail)}</td><td class="sub">${esc(x.ip)}</td></tr>`)); };
 for (const k of ["plans", "nodes", "images", "promos", "quests"]) { const f = S[k]; S[k] = () => { cur = k; return f(); }; }
 window.addEventListener("hashchange", () => { const n = location.hash.slice(1); if (S[n]) show(n); });
-window.AXADM = { S, pane, hdr, tbl, yn, show, canW, isOwner, cur: v => { cur = v; } };
+window.AXADM = { S, pane, hdr, tbl, yn, show, canW, isOwner, navHtml, cur: v => { cur = v; } };
 const start = () => show((location.hash || "#overview").slice(1));
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

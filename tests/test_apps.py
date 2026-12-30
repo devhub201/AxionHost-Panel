@@ -17,6 +17,13 @@ def server(db, uid, nid, name, ram=4096, disk=40, status="running"):
     base = dict(user_id=uid, node_id=nid, name=name, container=name, status=status, type="container", plan_key="x", plan_name="x", image_key="x", lxc_image="x", price=0, expires_at=9999999999, cpu=2, ram=ram, disk=disk, deleted=0, created_at=1)
     base = {k: v for k, v in base.items() if k in cols}
     return db.execute("INSERT INTO servers(%s) VALUES(%s)" % (",".join(base), ",".join("?" * len(base))), list(base.values())).lastrowid
+# ---- atyro dedicated IPv4 (command is parsed, never run as shell)
+_cmd = "curl -fsSL http://203.0.113.5:8443/api/v1/deployments/f926935c-8c5d-47c6-b3ac-0d93ad05fff2/install.sh | sudo bash -s -- --controller http://203.0.113.5:8443 --token atyro_enr_TESTTOKEN0123456789abcdef --adapter vps_linux"
+_u, _c, _t = ac.parse_atyro(_cmd); ck("atyro parse", _c == "http://203.0.113.5:8443" and _t.startswith("atyro_enr_") and _u.endswith("/install.sh"))
+for _bad in ("rm -rf /", _cmd.replace("--controller http://203.0.113.5:8443", "--controller http://evil.example:8443"), _cmd + "; id"):
+    try: ac.parse_atyro(_bad); ck("atyro bad rejected: " + _bad[:20], _bad.endswith("; id"))
+    except ValueError: ck("atyro bad rejected", True)
+ck("atyro token never in public view", "TESTTOKEN" not in json.dumps(ac.public_view(ac.BY_ID["atyro"])))
 # ---- catalog
 ck("19 apps", len(ac.APPS) >= 19)
 for a in ac.APPS:
@@ -33,6 +40,9 @@ pub, sec, gen = ac.clean(ac.BY_ID["ptero"], {"mode": "direct", "email": "a@b.co"
 ck("generated password kept secret", "password" not in pub and "password" in gen and len(gen["password"]) >= 12)
 # ---- ops rules
 cfg, db, uid, nid = mk(); sid = server(db, uid, nid, "axp-1-aaaaaa")
+_ta = ops.app_install(db, uid, sid, "atyro", {"cmd": _cmd}, "", cfg["secret_key"]); _row = db.execute("SELECT params,params_enc FROM app_tasks WHERE id=?", (_ta["task"],)).fetchone()
+ck("atyro token not stored in clear", "TESTTOKEN" not in _row["params"] and "TESTTOKEN" not in _row["params_enc"] and "203.0.113.5" in _row["params"])
+db.execute("UPDATE app_tasks SET status='done',hidden=1 WHERE id=?", (_ta["task"],))
 t = ops.app_install(db, uid, sid, "nginx", {}, "", cfg["secret_key"]); ck("nginx queued", t and db.execute("SELECT status FROM app_tasks WHERE id=?", (t["task"],)).fetchone()[0] == "queued", t)
 try: ops.app_install(db, uid, sid, "redis", {}, "", cfg["secret_key"]); ck("one install at a time", False)
 except ops.OpError: ck("one install at a time", True)

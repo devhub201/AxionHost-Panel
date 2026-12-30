@@ -5,7 +5,7 @@
   const { S, pane, hdr, tbl, canW, show } = window.AXADM, side = $("#side");
   const DROP = ["promos", "quests", "ledger"];
   const ORDER = [["overview", "Overview"], ["users", "Users"], ["servers", "VPS"], ["give", "Give VPS"], ["plans", "Plans"], ["nodes", "Nodes"], ["images", "OS images"], ["tickets", "Tickets"], ["jobs", "Jobs"], ["settings", "Site settings"], ["audit", "Audit log"]];
-  side.innerHTML = ORDER.filter(([k]) => canW || k !== "give").map(([k, l]) => `<button data-s="${k}">${l}</button>`).join("");
+  const navList = ORDER.filter(([k]) => canW || k !== "give"); side.innerHTML = window.AXADM.navHtml ? window.AXADM.navHtml(navList) : navList.map(([k, l]) => `<button data-s="${k}">${l}</button>`).join("");
   DROP.forEach(k => delete S[k]);
 
   // strip BOLTs wording from user modal
