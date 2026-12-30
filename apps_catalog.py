@@ -263,11 +263,12 @@ _SV_TOK = re.compile(r"--token[ =]([A-Za-z0-9_.-]{20,300})(?=\s|$)")
 def parse_vendor(cmd):
     """-> dict(vendor, url, controller, token). Atyro or Serververse install command; the text is only parsed, never run."""
     cmd = (cmd or "").strip()
+    if cmd.lower() == "test": return dict(vendor="demo", url="", controller="", token="")
     if "/api/v1/deployments/" in cmd:
         u, c, t = parse_atyro(cmd); return dict(vendor="atyro", url=u, controller=c, token=t)
     u, t = _SV_URL.search(cmd), _SV_TOK.search(cmd)
     if u and t: return dict(vendor="sv", url=u.group(1), controller="", token=t.group(1))
-    raise ValueError("Paste the whole install command from Atyro or Serververse, including the --token part.")
+    raise ValueError("Paste the whole install command from Atyro or Serververse, including the --token part. (Type test for a harmless test run.)")
 
 def public_view(a):
     return {k: a[k] for k in ("id", "name", "cat", "desc", "ram", "disk", "ports", "fields", "icon", "time", "note", "web")}

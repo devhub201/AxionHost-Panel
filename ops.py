@@ -780,7 +780,7 @@ def ipv4_report(db, code, step="", progress=0, ip_addr="", error="", done=False)
     if not r or r["status"] in ("done", "revoked"): raise OpError("Not found", 404)
     step = re.sub(r"[^\w .,:()/+-]", "", str(step))[:80]; error = re.sub(r"[^\w .,:()/+'-]", "", str(error))[:200]
     if ip_addr and not re.match(r"^(\d{1,3}\.){3}\d{1,3}$", str(ip_addr)): raise OpError("Bad IP")
-    st = "done" if (done and ip_addr) else ("failed" if error else "running")
+    st = "done" if (done and (ip_addr or r["vendor"] == "demo")) else ("failed" if error else "running")
     with tx(db):
         db.execute("UPDATE ip_codes SET status=?,step=?,progress=?,ip=?,error=?,updated=?,payload_enc=? WHERE id=?",
                    (st, step or r["step"], max(0, min(100, int(progress or 0))), ip_addr or r["ip"], error, now(), "" if st == "done" else r["payload_enc"], r["id"]))

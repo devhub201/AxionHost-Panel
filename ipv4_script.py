@@ -10,8 +10,8 @@ if [ -t 1 ]; then G=$'\033[32m'; R=$'\033[31m'; Y=$'\033[33m'; D=$'\033[2m'; B=$
 W=$(mktemp -d); trap 'rm -rf "$W"; printf "\033[?25h"' EXIT; : > "$LOG"; chmod 600 "$LOG"
 printf "\033[?25l"
 say() { printf "%s\n" "$*"; }
-report() { # step pct [ip] [error]
-  local j="{\"code\":\"$CODE\",\"step\":\"$1\",\"progress\":$2"; [ -n "${3:-}" ] && j="$j,\"ip\":\"$3\",\"done\":true"; [ -n "${4:-}" ] && j="$j,\"error\":\"$4\""
+report() { # step pct [ip] [error] [done]
+  local j="{\"code\":\"$CODE\",\"step\":\"$1\",\"progress\":$2"; [ -n "${3:-}" ] && j="$j,\"ip\":\"$3\",\"done\":true"; [ -n "${5:-}" ] && j="$j,\"done\":true"; [ -n "${4:-}" ] && j="$j,\"error\":\"$4\""
   curl -fsS -m 10 -X POST "$BASE/api/ipv4/report" -H 'Content-Type: application/json' -d "$j}" >/dev/null 2>&1 || true
 }
 fail() { printf "\n  %s✘ %s%s\n" "$R" "$1" "$N"; say "  ${D}Details: $LOG${N}"; report "Failed" 0 "" "$1"; exit 1; }
@@ -31,7 +31,14 @@ H=$(curl -sS -m 20 -o "$W/job" -w '%{http_code}' -X POST "$BASE/api/ipv4/claim" 
 if [ "$H" != 200 ]; then M=$(head -c 200 "$W/job" 2>/dev/null | tr -cd '[:print:]'); fail "${M:-Could not reach the panel. Check this VPS has internet.}"; fi
 V_vendor=; V_url=; V_controller=; V_token=
 while IFS='=' read -r k v; do case "$k" in vendor|url|controller|token) printf -v "V_$k" %s "$v" ;; esac; done < "$W/job"
-case "$V_vendor" in a|b) ;; *) fail "The panel sent an unknown job." ;; esac
+case "$V_vendor" in a|b|d) ;; *) fail "The panel sent an unknown job." ;; esac
+if [ "$V_vendor" = d ]; then
+  printf "  %s✔%s  Link accepted\n" "$G" "$N"
+  nap() { sleep 2; }
+  step 25 "Checking this VPS (test)" nap; step 50 "Reaching the panel (test)" nap; step 75 "Pretending to build the tunnel (test)" nap
+  printf "  %s✔%s  Test finished %s[100%%]%s\n" "$G" "$N" "$D" "$N"; report "Test finished" 100 "" "" 1
+  say ""; say "  ${G}${B}Test OK${N}"; say "  The link, the panel connection and this screen all work."; say "  ${D}No tunnel was created and no IP was added.${N}"; say ""; exit 0
+fi
 printf '%s' "$V_url" | grep -Eq '^https?://[A-Za-z0-9.:/_-]+$' || fail "The panel sent a bad address."
 printf "  %s✔%s  Link accepted\n" "$G" "$N"
 

@@ -43,4 +43,10 @@ ops.ipv4_revoke(db, uid, r2["id"]); ck("revoked", db.execute("SELECT status FROM
 try: ops.ipv4_create(db, uid, cfg["secret_key"], 99999, AT, "https://panel.example.io"); ck("unknown vps refused", False)
 except ops.OpError: ck("unknown vps refused", True)
 ck("admin endpoints need login", c.post("/api/admin/ipv4", json={"cmd": AT}).status_code in (401, 403) and c.get("/api/admin/ipv4").status_code in (401, 403))
+# ---- test mode (harmless)
+rt = ops.ipv4_create(db, uid, cfg["secret_key"], sid, "test", "https://panel.example.io"); ct = rt["command"].split("/ipv4/")[1].split(" ")[0]
+tt = c.get("/ipv4/" + ct).get_data(as_text=True); open(os.path.join(d, "t.sh"), "w").write(tt); ck("test script valid bash", subprocess.run(["bash", "-n", os.path.join(d, "t.sh")], capture_output=True).returncode == 0)
+ck("test claim is vendor d", "vendor=d\n" in c.post("/api/ipv4/claim", json={"code": ct}).get_data(as_text=True))
+c.post("/api/ipv4/report", json={"code": ct, "step": "Test finished", "progress": 100, "done": True})
+_r = db.execute("SELECT status,ip FROM ip_codes WHERE id=?", (rt["id"],)).fetchone(); ck("test run ends done with no IP", _r["status"] == "done" and not _r["ip"])
 print("ipv4 tests: %d passed, %d failed" % (P, F)); sys.exit(1 if F else 0)

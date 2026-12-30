@@ -842,7 +842,7 @@ def create_app(cfg=None, http=None):
         if not limiter.hit("ipv4c:" + ip(), 15, 300): return Response("Too many tries. Wait a few minutes.", 429, mimetype="text/plain")
         try: v = ops.ipv4_claim(db, cfg["secret_key"], str((request.get_json(silent=True) or {}).get("code", "")))
         except ops.OpError as e: return Response(str(e), e.code, mimetype="text/plain")
-        v = dict(v, vendor={"atyro": "a", "sv": "b"}.get(v.get("vendor"), ""))
+        v = dict(v, vendor={"atyro": "a", "sv": "b", "demo": "d"}.get(v.get("vendor"), ""))
         return Response("".join("%s=%s\n" % (k, v[k]) for k in ("vendor", "url", "controller", "token") if re.match(r"^[\x21-\x7e]*$", str(v.get(k, "")))), mimetype="text/plain", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/ipv4/report", endpoint="p_ipv4_report")

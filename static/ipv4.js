@@ -8,7 +8,7 @@ const pill = c => c.status === "done" ? '<span class="pill running"><i></i>ready
 S.ipv4 = async () => {
   const r = await api("GET", "/api/admin/ipv4"); if (!r.ok) return;
   const form = canW ? `<div class="card" style="margin-bottom:16px"><h3 style="margin:0 0 6px">New customer command</h3><p class="sub">Paste the install command you got from the IP provider. The customer never sees it: they get a short command of ours that works for 24 hours.</p>
-    <label class="f">Provider install command</label><textarea class="i" id="vc" rows="3" placeholder="curl -fsSL ... --token ..." style="width:100%;font-family:monospace;font-size:12px"></textarea>
+    <label class="f">Provider install command</label><textarea class="i" id="vc" rows="3" placeholder="curl -fsSL ... --token ...   (or type: test)" style="width:100%;font-family:monospace;font-size:12px"></textarea>
     <label class="f">VPS id (optional, shows the IP on that VPS page)</label><input class="i" id="vs" type="number" min="1" placeholder="e.g. 45" style="max-width:200px">
     <div class="row" style="margin-top:12px"><button class="btn" id="vg">Generate customer command</button><span class="grow"></span></div><div class="msg" id="vm"></div>
     <div id="vo" style="display:none;margin-top:12px"><label class="f">Send this to the customer</label><div class="row"><input class="i grow" id="vcmd" readonly style="font-family:monospace;font-size:12px"><button class="btn sm" id="vcp">Copy</button></div><p class="sub">They run it as root on their VPS. It shows live progress and the new IP at the end.</p></div></div>` : "";
