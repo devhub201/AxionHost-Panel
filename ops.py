@@ -702,10 +702,7 @@ def app_install(db, uid, sid, app_id, params, ip="", secret_key=""):
     if r["status"] != "running": raise OpError("Start the VPS first")
     if int(r["ram"]) < a["ram"]: raise OpError("%s needs a VPS with at least %d GB RAM" % (a["name"], a["ram"]))
     if int(r["disk"]) < a["disk"] * 2: raise OpError("%s needs more disk space than this VPS has" % a["name"])
-    try:
-        pub, sec, gen = apps_catalog.clean(a, params)
-        if app_id == "atyro":
-            u, c, t = apps_catalog.parse_atyro(sec.pop("cmd", "")); pub = dict(controller=c); sec = dict(url=u, controller=c, token=t)
+    try: pub, sec, gen = apps_catalog.clean(a, params)
     except ValueError as e: raise OpError(str(e))
     fwd = []
     with tx(db):
@@ -745,3 +742,58 @@ def admin_set_password(db, actor, uid, pw="", email="", ip=""):
         db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         audit(db, actor, "user.setpw", uid, "by admin", ip)
     return pw
+
+
+# ---------------------------------------------------------------- dedicated IPv4 (our own one-line installer for a customer's VPS)
+import hashlib as _hl
+IPV4_TTL = 24 * 3600
+def _chash(code): return _hl.sha256(("ipv4:" + str(code)).encode()).hexdigest()
+def _good_code(code): return isinstance(code, str) and re.match(r"^[A-Za-z0-9_-]{20,64}$", code) is not None
+
+def ipv4_create(db, actor, secret_key, server_id, cmd, base_url, ip=""):
+    try: v = apps_catalog.parse_vendor(cmd)
+    except ValueError as e: raise OpError(str(e))
+    sid = None
+    if server_id not in (None, "", 0, "0"):
+        r = db.execute("SELECT id FROM servers WHERE id=? AND deleted=0", (int(server_id),)).fetchone()
+        if not r: raise OpError("Server not found", 404)
+        sid = r["id"]
+    code = secrets.token_urlsafe(24); t = now()
+    with tx(db):
+        cur = db.execute("INSERT INTO ip_codes(code_hash,server_id,vendor,payload_enc,actor,created,expires,updated) VALUES(?,?,?,?,?,?,?,?)",
+                         (_chash(code), sid, v["vendor"], core.enc(secret_key, json.dumps(v)), actor, t, t + IPV4_TTL, t))
+        audit(db, actor, "ipv4.code", sid or "", "code #%d" % cur.lastrowid, ip)
+    return dict(id=cur.lastrowid, command="curl -fsSL %s/ipv4/%s | sudo bash" % (base_url.rstrip("/"), code), expires=t + IPV4_TTL)
+
+def ipv4_claim(db, secret_key, code):
+    """One-time-ish: the installer on the customer's VPS fetches what it needs (max 3 times, 24 h). Raises OpError."""
+    if not _good_code(code): raise OpError("This link is not valid", 404)
+    r = db.execute("SELECT * FROM ip_codes WHERE code_hash=?", (_chash(code),)).fetchone()
+    if not r or r["status"] in ("done", "revoked") or r["expires"] < now(): raise OpError("This link has expired. Ask support for a new one.", 410)
+    if r["claims"] >= 3: raise OpError("This link was already used. Ask support for a new one.", 410)
+    db.execute("UPDATE ip_codes SET claims=claims+1,status='running',step='Starting',updated=? WHERE id=?", (now(), r["id"]))
+    return json.loads(core.dec(secret_key, r["payload_enc"]))
+
+def ipv4_report(db, code, step="", progress=0, ip_addr="", error="", done=False):
+    if not _good_code(code): raise OpError("Not found", 404)
+    r = db.execute("SELECT * FROM ip_codes WHERE code_hash=?", (_chash(code),)).fetchone()
+    if not r or r["status"] in ("done", "revoked"): raise OpError("Not found", 404)
+    step = re.sub(r"[^\w .,:()/+-]", "", str(step))[:80]; error = re.sub(r"[^\w .,:()/+'-]", "", str(error))[:200]
+    if ip_addr and not re.match(r"^(\d{1,3}\.){3}\d{1,3}$", str(ip_addr)): raise OpError("Bad IP")
+    st = "done" if (done and ip_addr) else ("failed" if error else "running")
+    with tx(db):
+        db.execute("UPDATE ip_codes SET status=?,step=?,progress=?,ip=?,error=?,updated=?,payload_enc=? WHERE id=?",
+                   (st, step or r["step"], max(0, min(100, int(progress or 0))), ip_addr or r["ip"], error, now(), "" if st == "done" else r["payload_enc"], r["id"]))
+        if st == "done": audit(db, None, "ipv4.done", r["server_id"] or "", ip_addr, "")
+    return dict()
+
+def ipv4_list(db, server_id=None):
+    q = "SELECT c.id,c.server_id,c.vendor,c.status,c.step,c.progress,c.ip,c.error,c.created,c.expires,c.updated,s.name AS server FROM ip_codes c LEFT JOIN servers s ON s.id=c.server_id"
+    rows = db.execute(q + (" WHERE c.server_id=?" if server_id else "") + " ORDER BY c.id DESC LIMIT 60", (server_id,) if server_id else ()).fetchall()
+    return [dict(r) for r in rows]
+
+def ipv4_revoke(db, actor, cid, ip=""):
+    r = db.execute("SELECT id,status FROM ip_codes WHERE id=?", (cid,)).fetchone()
+    if not r: raise OpError("Not found", 404)
+    db.execute("UPDATE ip_codes SET status=CASE WHEN status='done' THEN status ELSE 'revoked' END,payload_enc='' WHERE id=?", (cid,)); audit(db, actor, "ipv4.revoke", "", "code #%d" % cid, ip)
+    return dict()

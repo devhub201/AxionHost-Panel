@@ -2,7 +2,7 @@
 import json, os, re, secrets, time, urllib.parse
 from functools import wraps
 import requests
-from flask import Flask, g, jsonify, make_response, redirect, render_template, request
+from flask import Flask, Response, g, jsonify, make_response, redirect, render_template, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 import core, theme_free, nodes as nodemod, ops, term
 from core import (now, tx, add_bolts, audit, geti, Insufficient, hash_password, verify_password, enc, dec, sha,
@@ -102,6 +102,9 @@ def create_app(cfg=None, http=None):
         pip = db.execute("SELECT ip FROM ips WHERE server_id=? AND state='ok'", (r["id"],)).fetchone()
         d["public_ip"] = pip["ip"] if pip else ""
         if pip: d["ssh"] = "ssh root@%s" % pip["ip"]
+        ded = db.execute("SELECT ip FROM ip_codes WHERE server_id=? AND status='done' AND ip!='' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+        d["ded_ip"] = ded["ip"] if ded else ""
+        if ded and not pip: d["ssh"] = "ssh root@%s" % ded["ip"]
         eff = ops.effective(db, r); d["perf"] = dict(cpu=eff["cpu"], cpu_pct=eff["cpu_pct"], ram=eff["ram"], boosted=eff["boosted"], source=eff["source"], expires=eff["expires"])
         d["usage"] = dict(cpu_pct=r["cpu_pct"], mem_used=r["mem_used"], at=r["stat_at"]) if r["status"] == "running" and r["stat_at"] else None
         return d
@@ -811,6 +814,44 @@ def create_app(cfg=None, http=None):
     @app.post("/api/admin/ips/delete")
     @A("admin", rate=(60, 60))
     def a_ip_del(): return run(lambda: ops.ip_remove(db, current()["id"], body().get("id"), ip()) and None)
+
+    @app.get("/api/admin/ipv4")
+    @A("admin")
+    def a_ipv4_list(): return ok(codes=ops.ipv4_list(db, int(request.args.get("server") or 0) or None))
+
+    @app.post("/api/admin/ipv4")
+    @A("admin", rate=(20, 60))
+    def a_ipv4_new():
+        d = body(); base = (cfg.get("base_url") or request.host_url).rstrip("/")
+        return run(lambda: ops.ipv4_create(db, current()["id"], cfg["secret_key"], d.get("server"), str(d.get("cmd") or "")[:900], base, ip()))
+
+    @app.post("/api/admin/ipv4/revoke")
+    @A("admin", rate=(30, 60))
+    def a_ipv4_revoke(): return run(lambda: ops.ipv4_revoke(db, current()["id"], body().get("id"), ip()))
+
+    @app.get("/ipv4/<code>")
+    def p_ipv4_script(code):
+        import ipv4_script
+        if not limiter.hit("ipv4s:" + ip(), 40, 60): return Response("echo 'Too many requests, wait a minute.'; exit 1\n", 429, mimetype="text/plain")
+        try: txt = ipv4_script.render((cfg.get("base_url") or request.host_url).rstrip("/"), code, S()["site_name"])
+        except ValueError: txt = "echo 'This link is not valid.'; exit 1\n"
+        return Response(txt, mimetype="text/x-shellscript", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/ipv4/claim", endpoint="p_ipv4_claim")
+    def p_ipv4_claim():
+        if not limiter.hit("ipv4c:" + ip(), 15, 300): return Response("Too many tries. Wait a few minutes.", 429, mimetype="text/plain")
+        try: v = ops.ipv4_claim(db, cfg["secret_key"], str((request.get_json(silent=True) or {}).get("code", "")))
+        except ops.OpError as e: return Response(str(e), e.code, mimetype="text/plain")
+        v = dict(v, vendor={"atyro": "a", "sv": "b"}.get(v.get("vendor"), ""))
+        return Response("".join("%s=%s\n" % (k, v[k]) for k in ("vendor", "url", "controller", "token") if re.match(r"^[\x21-\x7e]*$", str(v.get(k, "")))), mimetype="text/plain", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/ipv4/report", endpoint="p_ipv4_report")
+    def p_ipv4_report():
+        if not limiter.hit("ipv4r:" + ip(), 120, 300): return err("Slow down", 429)
+        d = request.get_json(silent=True) or {}
+        try: ops.ipv4_report(db, str(d.get("code", "")), d.get("step", ""), d.get("progress", 0), str(d.get("ip", "")), d.get("error", ""), bool(d.get("done")))
+        except (ops.OpError, ValueError) as e: return err(str(e), 404)
+        return ok()
 
     @app.post("/api/admin/ips/assign")
     @A("admin", rate=(60, 60))
