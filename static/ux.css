@@ -66,3 +66,26 @@ tbody tr{transition:background .15s}tbody tr:hover{background:rgba(255,255,255,.
 .gv-sum dd.pop{animation:gvpop .3s ease}@keyframes gvpop{from{opacity:.3;transform:translateY(3px)}}
 @container (max-width:700px){.gv{grid-template-columns:minmax(0,1fr)}.gv-sum{position:static;order:-1}}
 @container (max-width:520px){.gv-spec{grid-template-columns:minmax(0,1fr)}.gv .g2{grid-template-columns:minmax(0,1fr)}.gv-plans{grid-template-columns:repeat(2,minmax(0,1fr))}.gv .card{padding:16px}}
+
+/* ---- Admin area: only the admin sidebar (the user sidebar is hidden here) ---- */
+body[data-page="admin"] .rail{display:none}
+body[data-page="admin"] .shell{grid-template-columns:minmax(0,1fr)}
+body[data-page="admin"] .adm{grid-template-columns:232px minmax(0,1fr);gap:22px;align-items:start}
+body[data-page="admin"] .adm .side{position:sticky;top:78px;display:flex;flex-direction:column;gap:2px;max-height:calc(100vh - 96px);overflow:auto;padding:10px;border:1px solid var(--line,rgba(255,255,255,.08));border-radius:16px;background:var(--card,rgba(255,255,255,.03))}
+.side .ab{display:flex;align-items:center;gap:9px;padding:8px 8px 12px;font-weight:800;font-size:15px;color:inherit;text-decoration:none}
+.side .ab svg{width:26px;height:26px;flex:none}.side .ab span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side .ab em{font-style:normal;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(245,185,66,.16);color:#f5b942;margin-left:auto}
+.side .ah{display:flex;align-items:center;gap:6px;padding:7px 10px;margin-bottom:6px;font-size:12.5px;opacity:.75;color:inherit;text-decoration:none;border-radius:10px}.side .ah:hover{opacity:1;background:rgba(255,255,255,.05)}
+.side .ico{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.side .ng{display:flex;flex-direction:column;gap:2px;margin-top:8px}.side .nt{font-size:11px;opacity:.5;padding:4px 10px;letter-spacing:.02em}
+.side .ng button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 10px;border-radius:10px;transition:background .15s,transform .15s}
+.side .ng button:hover{transform:translateX(2px)}
+.side .grow{flex:1;min-height:12px}
+.side .ame{display:flex;align-items:center;gap:8px;padding:10px;margin-top:8px;border-top:1px solid rgba(255,255,255,.07);color:inherit;text-decoration:none;font-size:13px}
+@container (max-width:1px){}
+@media (max-width:900px){
+ body[data-page="admin"] .adm{grid-template-columns:minmax(0,1fr);gap:12px}
+ body[data-page="admin"] .adm .side{position:static;flex-direction:row;align-items:center;max-height:none;overflow-x:auto;padding:8px;gap:6px;scrollbar-width:none}
+ .side .ng{flex-direction:row;margin:0;gap:4px}.side .nt,.side .grow,.side .ame,.side .ab em{display:none}.side .ab{padding:4px 8px}.side .ab span{display:none}
+ .side .ah{margin:0;white-space:nowrap}.side .ng button{width:auto;white-space:nowrap;padding:8px 12px}
+}

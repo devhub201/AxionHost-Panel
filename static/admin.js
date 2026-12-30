@@ -18,7 +18,7 @@ const yn = v => v ? '<span class="pill running"><i></i>on</span>' : '<span class
 
 const SKEL = '<div class="skh"></div><div class="skt"><div class="h"></div>' + '<div class="r"><i class="s"></i><i class="m"></i><i></i><i class="s"></i><i></i></div>'.repeat(6) + "</div>";
 function show(name) {
-  $$("#side button").forEach(b => b.classList.toggle("on", b.dataset.s === name)); if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
+  $$("#side button").forEach(b => b.classList.toggle("on", b.dataset.s === name)); if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name); { const sd = $("#side"), on = $("#side button.on"); if (sd && on && sd.scrollWidth > sd.clientWidth + 4) sd.scrollTo({ left: Math.max(0, on.offsetLeft - 60), behavior: "smooth" }); }
   pane.innerHTML = name === "overview" || !S[name] ? '<div class="sk"></div>' : SKEL; (S[name] || S.overview)();
 }
 side.onclick = e => { const b = e.target.closest("button"); if (b) show(b.dataset.s); };
