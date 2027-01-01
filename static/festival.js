@@ -68,6 +68,13 @@
   root.setAttribute("data-festival", id);
   root.style.setProperty("--f1", f.f[0]); root.style.setProperty("--f2", f.f[1]); root.style.setProperty("--f3", f.f[2]);
 
+  // ---- full-panel scenes (Holi) ----
+  if (id === "holi") {
+    var l = document.createElement("link"); l.rel = "stylesheet"; l.href = "/static/holi.css?v=3"; document.head.appendChild(l);
+    var sc = document.createElement("script"); sc.src = "/static/holi.js?v=2"; document.body.appendChild(sc);
+    return;
+  }
+
   // ---- greeting ----
   var key = "axfest_seen_" + id + "_" + new Date().getFullYear();
   if (!q && get(key)) { /* already greeted */ } else {
