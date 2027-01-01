@@ -1257,7 +1257,7 @@ def create_app(cfg=None, http=None):
             for k, v in d.items():
                 if k in core.DEFAULT_SETTINGS:
                     v = str(v)[:300]
-                    if k not in ("site_name", "discord_invite", "announcement", "maintenance_pages", "maintenance_msg") and not re.match(r"^-?\d+$", v): return err("%s must be a number" % k)
+                    if k not in ("site_name", "discord_invite", "announcement", "maintenance_pages", "maintenance_msg", "festival_mode") and not re.match(r"^-?\d+$", v): return err("%s must be a number" % k)
                     db.execute("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v)); ch[k] = v
             audit(db, current()["id"], "settings.edit", "", json.dumps(ch)[:300], ip())
         return ok()

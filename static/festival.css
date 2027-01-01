@@ -1,0 +1,16 @@
+/* Festival themes: colours come from html[data-festival], set by festival.js */
+html[data-festival]{--acc:var(--f1);--acc2:var(--f2);--acc3:var(--f3);--gold:var(--f2);--accgrad:linear-gradient(120deg,var(--f1),var(--f2) 48%,var(--f3))}
+html[data-festival] body::before{content:"";position:fixed;left:0;right:0;top:0;height:3px;z-index:60;background:linear-gradient(90deg,var(--f1),var(--f2),var(--f3),var(--f2),var(--f1));background-size:200% 100%;animation:fsh 9s linear infinite;pointer-events:none}
+html[data-festival] body::after{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:radial-gradient(60% 40% at 50% -5%,color-mix(in srgb,var(--f2) 16%,transparent),transparent 70%)}
+@keyframes fsh{to{background-position:200% 0}}
+#fest-fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:40}
+.fest-bar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:70;display:flex;align-items:center;gap:12px;max-width:min(560px,calc(100vw - 24px));padding:10px 12px 10px 16px;border-radius:14px;background:rgba(10,10,11,.92);border:1px solid color-mix(in srgb,var(--f2) 45%,transparent);box-shadow:0 10px 40px rgba(0,0,0,.55),0 0 28px color-mix(in srgb,var(--f2) 22%,transparent);backdrop-filter:blur(10px);color:#f3ece0;font-size:14px;animation:fin .5s ease both}
+.fest-bar .fi{font-size:24px;line-height:1}
+.fest-bar b{display:block;font-size:15px;background:var(--accgrad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.fest-bar span{display:block;color:#a9a9b1;font-size:12.5px;margin-top:1px}
+.fest-bar button{margin-left:auto;flex:none;border:1px solid var(--line2);background:transparent;color:#cfcfd6;border-radius:9px;padding:6px 10px;font:inherit;font-size:12px;cursor:pointer}
+.fest-bar button:hover{border-color:var(--f2);color:#fff}
+@keyframes fin{from{opacity:0;transform:translate(-50%,14px)}}
+.fest-bar b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fest-bar>div:nth-child(2){min-width:0}
+@media(max-width:700px){.fest-bar{bottom:76px;padding:9px 10px 9px 13px;gap:10px}.fest-bar span,.fest-bar button:first-of-type{display:none}.fest-bar b{font-size:14px}}
+@media(prefers-reduced-motion:reduce){html[data-festival] body::before{animation:none}.fest-bar{animation:none}}

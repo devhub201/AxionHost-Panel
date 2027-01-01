@@ -3,7 +3,7 @@
 <title>{% block title %}{{ site.site_name }}{% endblock %}</title>
 <meta name="csrf" content="{{ csrf }}"><meta name="theme-color" content="#000000">
 <script src="/static/theme.js"></script><link rel="icon" href="/static/logo.svg"><link rel="stylesheet" href="/static/panel.css"><link rel="stylesheet" href="/static/fx.css">
-</head><body data-paid="{{ 1 if paid else 0 }}" data-page="{% block page %}{% endblock %}">
+</head><body data-fest="{{ site.festival_mode or 'auto' }}" data-paid="{{ 1 if paid else 0 }}" data-page="{% block page %}{% endblock %}">
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <linearGradient id="lg1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7e2a4"/><stop offset="1" stop-color="#b8892a"/></linearGradient>
 <linearGradient id="lg2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8a6a1f"/><stop offset=".35" stop-color="#fff3c9"/><stop offset="1" stop-color="#e8b84a"/></linearGradient>
@@ -55,5 +55,5 @@
 <div class="toasts" id="toasts"></div>
 <script src="/static/panel.js?v=10"></script><script src="/static/fx.js"></script>
 {% block scripts %}{% endblock %}
-<link rel="stylesheet" href="/static/gold.css?v=4"><link rel="stylesheet" href="/static/vps.css?v=6"><script src="/static/gold.js?v=3"></script><script src="/static/prov.js?v=1"></script><link rel="stylesheet" href="/static/ux.css?v=4"><script src="/static/ux.js?v=1"></script>
+<link rel="stylesheet" href="/static/gold.css?v=4"><link rel="stylesheet" href="/static/vps.css?v=6"><script src="/static/gold.js?v=3"></script><script src="/static/prov.js?v=1"></script><link rel="stylesheet" href="/static/ux.css?v=4"><script src="/static/ux.js?v=1"></script><link rel="stylesheet" href="/static/festival.css?v=2"><script src="/static/festival.js?v=1" defer></script>
 </body></html>
