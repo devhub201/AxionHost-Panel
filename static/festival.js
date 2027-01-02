@@ -10,7 +10,7 @@
     republic:  { n: "Republic Day", e: "🇮🇳", g: "Happy Republic Day", s: "Jai Hind.", f: ["#ffb066", "#f4f4f4", "#3fbf6f"], fx: "tricolor" },
     shivratri: { n: "Maha Shivratri", e: "🔱", g: "Har Har Mahadev", s: "Happy Maha Shivratri.", f: ["#d9d4ff", "#9b8cff", "#5b6cff"], fx: "stars" },
     eidfitr:   { n: "Eid al-Fitr", e: "🌙", g: "Eid Mubarak", s: "Wishing you joy and peace this Eid.", f: ["#d9fff0", "#5fe3b0", "#e8c66a"], fx: "lanterns" },
-    holi:      { n: "Holi", e: "🎨", g: "Happy Holi", s: "May your days be full of colour.", f: ["#ff5fa8", "#ffd23f", "#3fd0ff"], fx: "gulal" },
+    holi:      { n: "Holi", e: "🎨", g: "Happy Holi", s: "May your days be full of colour.", f: ["#ff6fb5", "#ffd23f", "#3fd0ff"], fx: "gulal" },
     goodfriday:{ n: "Good Friday", e: "✝️", g: "Good Friday", s: "A day of reflection and peace.", f: ["#e9e3f5", "#b7a7e0", "#7d6bb3"], fx: "none" },
     easter:    { n: "Easter", e: "🐣", g: "Happy Easter", s: "Wishing you a bright and hopeful day.", f: ["#ffe6f2", "#ffd166", "#8fdcb0"], fx: "petals" },
     baisakhi:  { n: "Baisakhi", e: "🌾", g: "Happy Baisakhi", s: "Vaisakhi di lakh lakh vadhaiyan.", f: ["#fff0a8", "#ffc21a", "#ff8a1f"], fx: "petals" },
@@ -70,8 +70,8 @@
 
   // ---- full-panel scenes (Holi) ----
   if (id === "holi") {
-    var l = document.createElement("link"); l.rel = "stylesheet"; l.href = "/static/holi.css?v=3"; document.head.appendChild(l);
-    var sc = document.createElement("script"); sc.src = "/static/holi.js?v=2"; document.body.appendChild(sc);
+    var l = document.createElement("link"); l.rel = "stylesheet"; l.href = "/static/holi.css?v=5"; document.head.appendChild(l);
+    var sc = document.createElement("script"); sc.src = "/static/holi.js?v=6"; document.body.appendChild(sc);
     return;
   }
 
