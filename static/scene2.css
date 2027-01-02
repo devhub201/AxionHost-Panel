@@ -1,0 +1,68 @@
+/* Diwali and New Year full-panel scenes (scene2.js) */
+@font-face{font-family:"Rozha One";font-display:swap;src:url(/static/fonts/rozha-one-devanagari-400-normal.woff2) format("woff2");unicode-range:U+0900-097F,U+1CD0-1CF9,U+200C-200D,U+20A8,U+20B9,U+25CC,U+A830-A839,U+A8E0-A8FF}
+@font-face{font-family:"Rozha One";font-display:swap;src:url(/static/fonts/rozha-one-latin-400-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+html[data-festival="diwali"]{background:#07040f!important;--s1:rgba(28,14,14,.74);--s2:rgba(40,20,16,.8);--s3:rgba(54,28,20,.85);--line:rgba(255,190,90,.2);--line2:rgba(255,214,110,.42);--mut:#d9c4a8;--dim:#ad967a;--ink:#fff4e2}
+html[data-festival="newyear"]{background:#04050b!important;--s1:rgba(14,16,28,.76);--s2:rgba(20,22,38,.82);--s3:rgba(28,30,50,.86);--line:rgba(255,214,110,.2);--line2:rgba(255,224,138,.45);--mut:#c4c8dc;--dim:#8f94ad;--ink:#fffaf0}
+html[data-scene] body{background:transparent!important}
+html[data-scene] body::after,html[data-scene] body:before{display:none}
+html[data-scene] .card,html[data-scene] .adm .side{backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3);box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 18px 50px -20px var(--glow,rgba(255,170,40,.4))}
+html[data-scene] .card:hover{border-color:rgba(255,214,110,.75)}
+html[data-scene] .top,html[data-scene] .rail{background:rgba(6,4,12,.72)!important}
+html[data-festival="diwali"]{--glow:rgba(255,150,30,.45)}html[data-festival="newyear"]{--glow:rgba(255,201,74,.32)}
+#s2-scene{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
+.s2-blob{position:absolute;border-radius:50%;filter:blur(95px);will-change:transform}
+[data-festival="diwali"] .s2-blob.a{width:70vmax;height:40vmax;left:-10vmax;bottom:-24vmax;background:#ff8a00;opacity:.5;animation:sb1 18s ease-in-out infinite alternate}
+[data-festival="diwali"] .s2-blob.b{width:46vmax;height:46vmax;left:-16vmax;top:-22vmax;background:#7b1fa2;opacity:.42;animation:sb2 30s ease-in-out infinite alternate}
+[data-festival="diwali"] .s2-blob.c{width:42vmax;height:42vmax;right:-14vmax;top:-10vmax;background:#c2185b;opacity:.3;animation:sb2 26s ease-in-out infinite alternate-reverse}
+[data-festival="diwali"] .s2-blob.d{width:44vmax;height:30vmax;right:-8vmax;bottom:-16vmax;background:#ffb300;opacity:.3;animation:sb1 24s ease-in-out infinite alternate-reverse}
+[data-festival="newyear"] .s2-blob.a{width:56vmax;height:56vmax;left:-16vmax;top:-22vmax;background:#ffc94a;opacity:.28;animation:sb2 28s ease-in-out infinite alternate}
+[data-festival="newyear"] .s2-blob.b{width:54vmax;height:54vmax;right:-18vmax;top:4vmax;background:#3a6bff;opacity:.3;animation:sb1 32s ease-in-out infinite alternate}
+[data-festival="newyear"] .s2-blob.c{width:50vmax;height:50vmax;left:8vmax;bottom:-28vmax;background:#ff3d8d;opacity:.26;animation:sb2 26s ease-in-out infinite alternate-reverse}
+[data-festival="newyear"] .s2-blob.d{width:36vmax;height:36vmax;right:6vmax;bottom:-18vmax;background:#1de9b6;opacity:.16;animation:sb1 30s ease-in-out infinite alternate}
+@keyframes sb1{to{transform:translate(8vmax,-6vmax) scale(1.12)}}@keyframes sb2{to{transform:translate(-7vmax,8vmax) scale(.92)}}
+#s2-stars{position:absolute;inset:0;width:100%;height:100%}
+.s2-rays{position:absolute;left:50%;top:-60vmax;width:150vmax;height:150vmax;margin-left:-75vmax;background:repeating-conic-gradient(from 0deg,rgba(255,214,110,.06) 0 3deg,transparent 4deg 12deg);-webkit-mask-image:radial-gradient(closest-side,#000 10%,transparent 72%);mask-image:radial-gradient(closest-side,#000 10%,transparent 72%);animation:hspin 220s linear infinite}
+.s2-year{position:absolute;right:-2vw;bottom:-6vh;font:400 min(38vw,520px)/1 "Rozha One",Georgia,serif;color:transparent;-webkit-text-stroke:1.5px rgba(255,214,110,.22);letter-spacing:-.02em;user-select:none}
+.s2-rg{position:absolute;opacity:.5;animation:hspin 160s linear infinite}
+.s2-rg.a{width:min(110vmin,900px);height:min(110vmin,900px);left:calc(min(110vmin,900px)/-2.8);bottom:calc(min(110vmin,900px)/-2.8);-webkit-mask-image:radial-gradient(closest-side,#000 55%,transparent 100%);mask-image:radial-gradient(closest-side,#000 55%,transparent 100%)}
+.s2-rg.b{width:min(60vmin,520px);height:min(60vmin,520px);right:calc(min(60vmin,520px)/-2.8);top:calc(min(60vmin,520px)/-2.8);opacity:.38;animation-direction:reverse}
+@keyframes hspin{to{transform:rotate(360deg)}}
+.s2-grain{position:absolute;inset:0;opacity:.06;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='160' height='160' filter='url(%23n)'/></svg>")}
+#s2-fx,#s2-cf{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:10000}
+#s2-cf{z-index:10001}
+/* diyas */
+.dy-row{position:fixed;left:250px;right:10px;bottom:0;z-index:41;display:flex;justify-content:space-around;align-items:flex-end;pointer-events:none}
+.dy{width:clamp(40px,4.4vw,64px);position:relative}
+.dy svg{display:block;width:100%;overflow:visible}
+.dy .gl{animation:dglow 2.4s ease-in-out infinite alternate}
+.dy .fl{transform-box:fill-box;transform-origin:50% 100%;animation:dfl .9s ease-in-out infinite alternate}
+@keyframes dfl{0%{transform:scale(1,1) skewX(0)}30%{transform:scale(.94,1.08) skewX(3deg)}60%{transform:scale(1.04,.95) skewX(-3deg)}100%{transform:scale(.97,1.05) skewX(1deg)}}
+@keyframes dglow{from{opacity:.65}to{opacity:1}}
+@media(max-width:700px){.dy-row{left:8px;right:8px;bottom:74px}.dy{width:38px}.dy-row .dy:nth-child(n+4):nth-child(-n+5){display:none}}
+/* lanterns, garland, lights */
+.s2-top{position:fixed;top:0;z-index:45;pointer-events:none;overflow:visible}
+.s2-top .sw{transform-box:fill-box;transform-origin:50% 0;animation:sway 4.2s ease-in-out infinite alternate}
+@keyframes sway{from{transform:rotate(-5deg)}to{transform:rotate(5deg)}}
+.s2-top .tw{animation:tw 1.6s ease-in-out infinite alternate}@keyframes tw{from{opacity:.35}to{opacity:1}}
+@media(max-width:900px){.s2-top{display:none}}
+/* intro */
+#s2-intro{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;text-align:center;transition:opacity .8s ease;cursor:pointer}
+[data-festival="diwali"] #s2-intro{background:radial-gradient(70% 60% at 50% 70%,#3a1604,#07040f 75%)}
+[data-festival="newyear"] #s2-intro{background:radial-gradient(70% 60% at 50% 40%,#1a1f3f,#04050b 75%)}
+#s2-intro.out{opacity:0;pointer-events:none}
+#s2-intro .hi{padding:0 16px;position:relative}
+#s2-intro h1{margin:0;font:400 clamp(50px,13.5vw,150px)/1.1 "Rozha One","Noto Sans Devanagari","Nirmala UI",serif;background:linear-gradient(180deg,#fff6cf,#ffc94a 55%,#c5801c);-webkit-background-clip:text;background-clip:text;color:transparent;animation:sin 1.1s cubic-bezier(.2,1.3,.4,1) .5s both;filter:drop-shadow(0 0 30px rgba(255,170,40,.55))}
+#s2-intro p{margin:12px 0 0;color:#ffeccc;font:500 clamp(12px,3.2vw,19px) Inter,system-ui,sans-serif;letter-spacing:.3em;text-transform:uppercase;animation:sfd .8s ease 1.4s both}
+#s2-intro small{display:block;margin-top:26px;color:#a99d8a;font-size:12px;animation:sfd .8s ease 2.1s both}
+#s2-intro .dr{display:flex;justify-content:center;gap:clamp(8px,3vw,26px);margin-top:22px}
+#s2-intro .dr .dy{width:clamp(44px,9vw,84px)}
+#s2-intro .dr .dy .fl{animation:dfl .9s ease-in-out infinite alternate,ign .7s ease both;animation-delay:0s,var(--d)}
+#s2-intro .dr .dy .gl{animation:dglow 2.4s ease-in-out infinite alternate,ign .7s ease both;animation-delay:0s,var(--d)}
+@keyframes ign{from{opacity:0;transform:scale(0)}}
+.ny-year{display:flex;justify-content:center;font:400 clamp(90px,26vw,300px)/1 "Rozha One",Georgia,serif;margin-bottom:6px;animation:sin 1s cubic-bezier(.2,1.3,.4,1) .2s both;filter:drop-shadow(0 0 34px rgba(255,190,60,.5))}
+.ny-year .dg,.ny-year .rl b>i{display:block;height:1em;font-style:normal;background:linear-gradient(180deg,#fff6cf,#ffc94a 55%,#b9791a);-webkit-background-clip:text;background-clip:text;color:transparent}
+.ny-year .rl{display:block;height:1em;overflow:hidden}
+.ny-year .rl b{display:block;animation:roll 1.1s cubic-bezier(.7,0,.2,1) .9s both}
+@keyframes roll{to{transform:translateY(-1em)}}
+@keyframes sin{from{opacity:0;transform:scale(.6) translateY(24px);filter:blur(12px)}}@keyframes sfd{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.s2-blob,.s2-rays,.s2-rg,.s2-top .sw,.dy .fl{animation:none}#s2-intro{display:none}}

@@ -75,6 +75,12 @@
     return;
   }
 
+  if (id === "diwali" || id === "newyear") {
+    var l2 = document.createElement("link"); l2.rel = "stylesheet"; l2.href = "/static/scene2.css?v=2"; document.head.appendChild(l2);
+    var s2 = document.createElement("script"); s2.src = "/static/scene2.js?v=1"; document.body.appendChild(s2);
+    return;
+  }
+
   // ---- greeting ----
   var key = "axfest_seen_" + id + "_" + new Date().getFullYear();
   if (!q && get(key)) { /* already greeted */ } else {
